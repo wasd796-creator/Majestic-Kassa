@@ -1,0 +1,44 @@
+# Локальные секреты и настройки пользователя — никогда не коммитить.
+config.json
+config.json.bak
+config.*.tmp
+opencode.json
+AGENTS.md
+.env
+.env.*
+secrets.*
+last_profile
+last_profile.txt
+
+# Базы данных и резервные копии (операции, профили, ключи, кэш цен).
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+backups/
+*.csv
+kassa_*.csv
+
+# Скриншоты и пользовательские изображения (значок приложения оставляем).
+*.png
+*.jpg
+*.jpeg
+!icon.png
+
+# Локальный кеш картинок маркетплейса и веса OCR-моделей.
+cache/
+models/
+.easyocr/
+
+# Сборочный мусор и окружения.
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+build/
+dist/
+*.spec
+*.exe
+*.log
