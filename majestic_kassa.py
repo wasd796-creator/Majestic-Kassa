@@ -3638,6 +3638,19 @@ def chat_amount(text):
     return (value, signs.pop()) if signs else (value, "")
 
 
+def parse_negative_delta(text):
+    """Сумма красной дельты вида «-$1 500» из OCR полоски под балансом."""
+    best = None
+    for line in (text or "").splitlines():
+        for match in MONEY_AFTER.finditer(line):
+            if match.group(1) not in ("-", "−"):
+                continue
+            value = int(re.sub(r"\D", "", match.group(2)))
+            if value and (best is None or value > best):
+                best = value
+    return best
+
+
 def parse_money_event(text):
     """Строка игры -> операция. Ники игроков и болтовню в чате не трогает."""
     raw = re.sub(r"\s+", " ", text or "").strip()
@@ -15946,6 +15959,7 @@ class App:
         self._event_stop = threading.Event()
         self._event_thread = None
         self._pending_balance_change = None
+        self._balance_probe_running = False
         self._load_online_activity()
         self.in_game = game_running()
         if self.in_game:
@@ -17104,7 +17118,7 @@ class App:
     def _capture_event_payload(self, direction="", baseline=False):
         """Фоновый снимок: баланс HUD + чат + плашка уведомлений через winocr."""
         _load_pil()
-        result = {"cash": None, "bank": None}
+        result = {"cash": None, "bank": None, "delta": None}
         regions = self._event_regions or {}
         avoid = self._event_avoid
         swap = bool(self._event_swap)
@@ -17157,6 +17171,22 @@ class App:
                     pass
                 items = ocr_pil_lines(image, tmp_name)
                 result[key] = self._event_text_lines(items)
+            if direction == "out":
+                region = money_strip_region()
+                if not (avoid and rects_overlap(expand_region(region), avoid)):
+                    image = capture_region(region)
+                    if image is not None:
+                        try:
+                            if max(image.size) < 1600:
+                                image = image.resize(
+                                    (image.width * 2, image.height * 2),
+                                    Image.LANCZOS)
+                        except Exception:
+                            pass
+                        items = ocr_pil_lines(
+                            image, "majestic_kassa_event_delta.png")
+                        result["delta"] = parse_negative_delta(
+                            self._event_text_lines(items))
         result["direction"] = direction
         result["ts"] = time.time()
         result["baseline"] = bool(baseline)
@@ -17369,6 +17399,26 @@ class App:
         self._save_online_activity()
 
     def _finalize_balance_change(self, account, delta, new_value, text, data=None):
+        old_value = int(self.kassa.balance(account))
+        new_value = int(new_value)
+        delta = int(delta)
+        data = data or {}
+        if delta < 0:
+            drop = old_value - new_value
+            red = int(data.get("delta") or 0)
+            if (red > 0 and drop > 0
+                    and abs(drop - red) > max(1, int(red * 0.05))):
+                if red > old_value:
+                    return False
+                new_value = old_value - red
+                delta = -red
+                drop = red
+            if (old_value > 0 and new_value * 2 < old_value
+                    and not getattr(self, "pending_lot", None)
+                    and not data.get("_balance_confirmed")):
+                # Обвал больше чем в 2 раза без клика оплаты: только после
+                # подтверждения несколькими одинаковыми кадрами.
+                return False
         kind = "in" if delta > 0 else "out"
         amount = abs(int(delta))
         category = classify_notification(text)
@@ -17389,6 +17439,7 @@ class App:
         self.kassa.set_balance(account, int(new_value))
         self.kassa.set_setting(f"ocr_ready_{account}", "1")
         self.last_balance_account = account
+        return True
 
     def _flush_pending_balance_change(self, now=None, force=False):
         pending = self._pending_balance_change
@@ -17398,10 +17449,10 @@ class App:
         if not force and now - pending.get("ts", 0.0) < 1.5:
             return
         self._pending_balance_change = None
-        self._finalize_balance_change(
-            pending["account"], pending["delta"], pending["value"],
-            pending.get("text", ""), pending.get("data"))
-        self.after_change()
+        if self._finalize_balance_change(
+                pending["account"], pending["delta"], pending["value"],
+                pending.get("text", ""), pending.get("data")):
+            self.after_change()
 
     def _handle_balance_event(self, data):
         """GUI-поток: применяет снимок трекера, фильтр банкомата и классификатор."""
@@ -17409,6 +17460,7 @@ class App:
             return
         now = time.time()
         if data.get("baseline"):
+            self._reset_balance_tracking()
             changed = False
             for acc in ("cash", "bank"):
                 value = data.get(acc)
@@ -17421,10 +17473,21 @@ class App:
                 self.last_ocr_at = datetime.now()
                 self.after_change()
             return
+        if data.get("_probe"):
+            saved = getattr(self, "_bal_probe_ctx", None) or {}
+            for key in ("chat", "notify", "delta"):
+                if not data.get(key) and saved.get(key):
+                    data[key] = saved[key]
+        elif data.get("chat") or data.get("notify") or data.get("delta"):
+            self._bal_probe_ctx = {"chat": data.get("chat") or "",
+                                   "notify": data.get("notify") or "",
+                                   "delta": data.get("delta")}
         if now < getattr(self, "_balance_ignore_until", 0.0):
             return
         self._flush_pending_balance_change(now)
         updates = {}
+        suspicious = []
+        source = str(data.get("direction") or "")
         for acc in ("cash", "bank"):
             value = data.get(acc)
             if value is None:
@@ -17435,10 +17498,43 @@ class App:
                 self.kassa.set_setting(f"ocr_ready_{acc}", "1")
                 continue
             prev = int(self.kassa.balance(acc))
-            if value != prev:
-                updates[acc] = (prev, value)
+            if value < prev:
+                red = int(data.get("delta") or 0)
+                if (red > 0
+                        and abs((prev - value) - red) > max(1, int(red * 0.05))):
+                    # Баланс похож на обрезанный: берём точную сумму из -$X.
+                    if red > prev:
+                        continue
+                    value = prev - red
+            if value == prev:
+                if self._bal_candidate.get(acc) is not None:
+                    self._bal_candidate[acc] = None
+                    self._bal_count[acc] = 0
+                    self._bal_unconfirmed[acc] = False
+                continue
+            if (value < prev and prev > 0 and value * 2 < prev
+                    and not getattr(self, "pending_lot", None)):
+                if not self._balance_frame_ok(acc, value, source=source):
+                    self._schedule_balance_probe(source)
+                    return
+                suspicious.append(acc)
+            elif self._bal_candidate.get(acc) is not None:
+                self._bal_candidate[acc] = None
+                self._bal_count[acc] = 0
+                self._bal_unconfirmed[acc] = False
+            updates[acc] = (prev, value)
+        if suspicious:
+            data["_balance_confirmed"] = True
+            self._bal_probe_ctx = None
+            for acc in suspicious:
+                self._bal_candidate[acc] = None
+                self._bal_count[acc] = 0
+                self._bal_unconfirmed[acc] = False
         self.last_ocr_at = datetime.now()
         if not updates:
+            if (data.get("_probe")
+                    and any(getattr(self, "_bal_unconfirmed", {}).values())):
+                self._schedule_balance_probe(source)
             return
         text = "\n".join(x for x in (data.get("notify"), data.get("chat")) if x)
         deltas = {acc: new - prev for acc, (prev, new) in updates.items()}
@@ -17483,6 +17579,34 @@ class App:
         for acc, (prev, new) in updates.items():
             self._finalize_balance_change(acc, new - prev, new, text, data)
         self.after_change()
+
+    def _schedule_balance_probe(self, direction="", delay=0.45):
+        """Добор подтверждающего кадра баланса для подозрительного обвала."""
+        if getattr(self, "_balance_probe_running", False):
+            return
+        self._balance_probe_running = True
+        gen = self.ocr_gen
+
+        def run():
+            try:
+                if delay:
+                    time.sleep(delay)
+                if gen != self.ocr_gen or self._event_stop.is_set():
+                    return
+                payload = self._capture_event_payload(direction, baseline=True)
+                payload["baseline"] = False
+                payload["direction"] = direction
+                payload["_probe"] = True
+                if gen == self.ocr_gen and not self._event_stop.is_set():
+                    self._balance_probe_running = False
+                    self.ocr_q.put(("event", payload, "", gen))
+            except Exception:
+                pass
+            finally:
+                self._balance_probe_running = False
+
+        threading.Thread(target=run, daemon=True,
+                         name="balance-probe").start()
 
     def ocr_tick(self):
         """Только кэширует настройки зон и состояние; OCR идёт по триггеру в фоне."""
@@ -17557,19 +17681,26 @@ class App:
         return opened
 
     @staticmethod
-    def _balance_needed_frames(value, prev, ready):
-        """Сколько одинаковых кадров нужно: 4 для обнуления/падения >90%."""
+    def _balance_needed_frames(value, prev, ready, source="", pending_lot=None):
+        """4 для обнуления/падения >90%; 5 для обвала >2x от авто-поллинга,
+        3 для обвала >2x по цветовому триггеру (если нет pending_lot)."""
         value = int(value)
+        prev = int(prev)
         blur = value == 0 or (bool(ready) and prev > 10000
                               and value < prev * 0.10)
-        return 4 if blur else 2
+        needed = 4 if blur else 2
+        if (bool(ready) and prev > 0 and value * 2 < prev
+                and not pending_lot):
+            needed = max(needed, 5 if source == "auto" else 3)
+        return needed
 
     def _confirm_balance_frames(self, acc, first, region, path):
         """3 подряд одинаковых кадра с шагом 0.45 с (обнуление/вуаль — 4)."""
         first = int(first)
         prev = self.kassa.balance(acc)
         ready = self.kassa.get_setting(f"ocr_ready_{acc}", "0") == "1"
-        needed = max(3, self._balance_needed_frames(first, prev, ready))
+        needed = max(3, self._balance_needed_frames(
+            first, prev, ready, "", getattr(self, "pending_lot", None)))
         for _ in range(needed - 1):
             time.sleep(0.45)
             image, _sig = grab_region_gray(region)
@@ -17584,13 +17715,14 @@ class App:
                 return None
         return first
 
-    def _balance_frame_ok(self, acc, value):
-        """Debounce: изменение пишем после 2 одинаковых кадров, а обнуление /
-        падение >90% (тёмная вуаль) — только после 4 стабильных кадров подряд."""
+    def _balance_frame_ok(self, acc, value, source=""):
+        """Debounce: изменение пишем после 2 одинаковых кадров, обнуление /
+        падение >90% — после 4, обвал >2x — 5 (авто) или 3 (вспышка)."""
         value = int(value)
         prev = self.kassa.balance(acc)
         ready = self.kassa.get_setting(f"ocr_ready_{acc}", "0") == "1"
-        needed = self._balance_needed_frames(value, prev, ready)
+        needed = self._balance_needed_frames(
+            value, prev, ready, source, getattr(self, "pending_lot", None))
         if self._bal_candidate.get(acc) == value:
             self._bal_count[acc] = self._bal_count.get(acc, 0) + 1
         else:
@@ -17602,7 +17734,7 @@ class App:
         self._bal_unconfirmed[acc] = False
         return True
 
-    def _balance_accept(self, acc, value, preconfirmed=False):
+    def _balance_accept(self, acc, value, preconfirmed=False, source=""):
         """Фильтры ложных списаний: затемнение, debounce и открытый планшет."""
         now = time.time()
         if now < getattr(self, "_balance_ignore_until", 0.0):
@@ -17625,7 +17757,7 @@ class App:
             self._bal_count[acc] = 0
             self._bal_unconfirmed[acc] = False
             return True
-        return self._balance_frame_ok(acc, value)
+        return self._balance_frame_ok(acc, value, source)
 
     def _accept_chat(self, events):
         """Новые строки чата -> причины для ближайшего изменения баланса."""

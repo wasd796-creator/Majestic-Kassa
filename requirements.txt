@@ -1,0 +1,9 @@
+# Majestic Kassa 4.2 — только лёгкие зависимости.
+# Тяжёлые ML-фреймворки (torch, torchvision, easyocr) НЕ нужны:
+# OCR работает через нативный Windows.Media.Ocr (winocr), без ONNX/PyTorch.
+customtkinter>=5.2
+mss>=9.0
+Pillow>=10.0
+curl-cffi>=0.7
+requests>=2.31
+winocr
