@@ -5108,7 +5108,7 @@ def theme_palette(theme=None):
     }
 
 
-def render_theme_preset_card(preset_key, active=False, width=236, height=176):
+def render_theme_preset_card(preset_key, active=False, width=210, height=160):
     """Мини-превью интерфейса темы: 2x PIL-рендер со скруглением 14 px."""
     _load_pil()
     if Image is None or ImageDraw is None:
@@ -5128,46 +5128,46 @@ def render_theme_preset_card(preset_key, active=False, width=236, height=176):
     img = Image.new("RGBA", (W, H), _rgb(bg) + (255,))
     d = ImageDraw.Draw(img)
     # Мини-шапка окна
-    d.rounded_rectangle(box(10, 10, 226, 27), radius=5 * s,
+    d.rounded_rectangle(box(9, 9, 201, 25), radius=5 * s,
                         fill=_rgb(_theme_mix(card, text, 0.04)) + (255,),
                         outline=_rgb(line) + (255,), width=s)
-    d.ellipse(box(15, 15.5, 21, 21.5), fill=_rgb(accent) + (255,))
-    d.rounded_rectangle(box(26, 16, 92, 21), radius=2 * s,
+    d.ellipse(box(13, 14, 19, 20), fill=_rgb(accent) + (255,))
+    d.rounded_rectangle(box(23, 15, 82, 19), radius=2 * s,
                         fill=_rgb(muted) + (170,))
-    for cx in (196, 205, 214):
-        d.ellipse(box(cx, 16.5, cx + 4, 20.5),
+    for cx in (174, 182, 190):
+        d.ellipse(box(cx, 15, cx + 4, 19),
                   fill=_rgb(_theme_mix(card, text, 0.28)) + (255,))
     # Мини-сайбар
-    d.rounded_rectangle(box(10, 33, 49, 105), radius=5 * s,
+    d.rounded_rectangle(box(9, 30, 44, 95), radius=5 * s,
                         fill=_rgb(card) + (255,), outline=_rgb(line) + (255,),
                         width=s)
-    d.rounded_rectangle(box(16, 41, 42, 47), radius=3 * s,
+    d.rounded_rectangle(box(14, 37, 37, 43), radius=3 * s,
                         fill=_rgb(accent) + (255,))
-    for yy, ww in ((56, 24), (65, 19), (74, 22), (83, 16)):
-        d.rounded_rectangle(box(16, yy, 16 + ww, yy + 4), radius=2 * s,
+    for yy, ww in ((51, 21), (59, 17), (68, 20), (76, 14)):
+        d.rounded_rectangle(box(14, yy, 14 + ww, yy + 4), radius=2 * s,
                             fill=_rgb(muted) + (130,))
     # Мини-карточка контента с полоской акцента и текстом
-    d.rounded_rectangle(box(57, 33, 226, 105), radius=5 * s,
+    d.rounded_rectangle(box(51, 30, 201, 95), radius=5 * s,
                         fill=_rgb(card) + (255,), outline=_rgb(line) + (255,),
                         width=s)
-    d.rounded_rectangle(box(63, 41, 66, 97), radius=2 * s,
+    d.rounded_rectangle(box(56, 37, 59, 88), radius=2 * s,
                         fill=_rgb(accent) + (255,))
-    d.rounded_rectangle(box(74, 43, 196, 51), radius=2 * s,
+    d.rounded_rectangle(box(66, 39, 174, 46), radius=2 * s,
                         fill=_rgb(text) + (205,))
-    d.rounded_rectangle(box(74, 58, 168, 64), radius=2 * s,
+    d.rounded_rectangle(box(66, 53, 149, 58), radius=2 * s,
                         fill=_rgb(muted) + (150,))
-    d.rounded_rectangle(box(74, 72, 190, 78), radius=2 * s,
+    d.rounded_rectangle(box(66, 65, 169, 71), radius=2 * s,
                         fill=_rgb(muted) + (110,))
-    d.rounded_rectangle(box(74, 88, 118, 99), radius=4 * s,
+    d.rounded_rectangle(box(66, 80, 105, 90), radius=4 * s,
                         fill=_rgb(accent) + (255,))
     # Название и подпись пресета
     tf = _ui_pil_font(12 * s, True)
     hf = _ui_pil_font(9 * s)
     if tf is not None:
-        d.text((14 * s, 124 * s), meta.get("label") or preset_key, font=tf,
+        d.text((12 * s, 113 * s), meta.get("label") or preset_key, font=tf,
                fill=_rgb(text) + (255,), anchor="lm")
     if hf is not None:
-        d.text((14 * s, 145 * s), meta.get("hint") or "", font=hf,
+        d.text((12 * s, 132 * s), meta.get("hint") or "", font=hf,
                fill=_rgb(muted) + (255,), anchor="lm")
     # Бейдж «Активна» у выбранного пресета
     if active:
@@ -5177,7 +5177,7 @@ def render_theme_preset_card(preset_key, active=False, width=236, height=176):
             bb = d.textbbox((0, 0), label, font=bf)
             tw, th = bb[2] - bb[0], bb[3] - bb[1]
             pad_x, pad_y = 8 * s, 5 * s
-            bx1, by0 = (width - 12) * s, 112 * s
+            bx1, by0 = (width - 12) * s, 102 * s
             bx0 = bx1 - tw - 2 * pad_x
             by1 = by0 + th + 2 * pad_y
             d.rounded_rectangle((bx0, by0, bx1, by1),
@@ -13749,7 +13749,7 @@ class MainWindow:
         for key in THEME_PRESETS:
             cell = tk.Frame(row, bg=C_CARD, cursor="hand2")
             cell.pack(side="left", padx=(0, 12))
-            canvas = tk.Canvas(cell, width=236, height=176, bg=C_CARD,
+            canvas = tk.Canvas(cell, width=210, height=160, bg=C_CARD,
                                highlightthickness=0, bd=0, cursor="hand2")
             canvas.pack()
             canvas.bind("<Button-1>",
@@ -14400,15 +14400,16 @@ class MainWindow:
         self._theme_apply()
 
     def _restart_with_theme(self):
+        # PyInstaller --onefile передаёт дочерним процессам _PYI_*/TCL_LIBRARY/_MEIPASS2
+        # на удаляемую _MEI-папку — чистим их, иначе новый .exe падает на init.tcl.
+        for k in list(os.environ):
+            if k.startswith("_PYI_") or k in (
+                    "TCL_LIBRARY", "TK_LIBRARY", "TCLLIBPATH", "_MEIPASS2"):
+                os.environ.pop(k, None)
         env = os.environ.copy()
-        for k in ("TCL_LIBRARY", "TK_LIBRARY", "TCLLIBPATH", "_MEIPASS2"):
-            env.pop(k, None)
         try:
             if getattr(sys, "frozen", False):
-                subprocess.Popen(
-                    ["cmd", "/c", 'ping -n 3 127.0.0.1 >nul && start "" "'
-                     + sys.executable + '"'],
-                    env=env, creationflags=0x08000000)
+                os.startfile(sys.executable)
             else:
                 subprocess.Popen([sys.executable] + sys.argv, env=env)
         except Exception as exc:
@@ -18998,7 +18999,7 @@ def main():
             k32.CloseHandle.argtypes = [wintypes.HANDLE]
             handle = k32.OpenProcess(0x00100000, False, old_pid)  # SYNCHRONIZE
             if handle:
-                k32.WaitForSingleObject(handle, 15000)
+                k32.WaitForSingleObject(handle, 5000)
                 k32.CloseHandle(handle)
             time.sleep(0.15)
     if not single_instance():
