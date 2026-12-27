@@ -1,9 +1,9 @@
 <div align="center">
   <img src="icon.png" alt="Majestic Helper" width="128">
 
-  # 💰 Majestic Helper
+  <h1>💰 Majestic Helper</h1>
 
-  **Личная бухгалтерия, аналитика и шпаргалки для игрока Majestic RP**
+  <p><strong>Личная бухгалтерия, аналитика и шпаргалки для игрока Majestic RP</strong></p>
 
   <p>
     Настольный помощник для Windows: ручной учёт доходов и расходов, чистый онлайн,
@@ -11,15 +11,20 @@
     локальном приложении.
   </p>
 
-  ![Версия](https://img.shields.io/badge/version-5.0-E11D48?style=for-the-badge)
-  ![Платформа](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=for-the-badge&logo=windows&logoColor=white)
-  ![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)
-  ![База](https://img.shields.io/badge/SQLite-local%20DB-0F766E?style=for-the-badge&logo=sqlite&logoColor=white)
-  ![Безопасность](https://img.shields.io/badge/safe-no%20inject%20%7C%20no%20memory%20read-16A34A?style=for-the-badge&logo=shield&logoColor=white)
+  <p>
+    <img src="https://shields.io" alt="Version 5.0">
+    <img src="https://shields.io" alt="Windows 10 | 11">
+    <img src="https://shields.io" alt="Python 3.12+">
+    <img src="https://shields.io" alt="SQLite local DB">
+    <img src="https://shields.io" alt="Safe">
+  </p>
 </div>
+
+<br>
 
 > [!IMPORTANT]
 > **Majestic Helper — неофициальная фанатская утилита для личного учёта статистики.** Она не связана с администрацией Majestic RP, не одобрена и не поддерживается ею. Программа не читает память `GTA5.exe`, не инжектится в процесс игры, не смотрит на экран, не читает уведомления и не автоматизирует игровые действия. Все деньги вносятся только вручную.
+
 
 ## 🗺️ Содержание
 
