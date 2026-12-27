@@ -3,12 +3,17 @@ config.json
 config.json.bak
 config.*.tmp
 opencode.json
-AGENTS.md
 .env
 .env.*
 secrets.*
 last_profile
 last_profile.txt
+bp_cache.json*
+fletcher_cache.json*
+
+# Локальные списки/кэш блокировок.
+/blocks
+/blocks.txt
 
 # Базы данных и резервные копии (операции, профили, ключи, кэш цен).
 *.db
@@ -16,6 +21,7 @@ last_profile.txt
 *.db-shm
 *.sqlite
 *.sqlite3
+kassa_основа.*
 backups/
 *.csv
 kassa_*.csv

@@ -1,14 +1,11 @@
-# Majestic Kassa - бухгалтерия для Majestic RP (GTA V).
-# Окно + настраиваемый оверлей. Автозачёт денег с экрана (OCR), профили,
-# графики, лимиты, правила категорий, ручной ввод и правка операций.
-# Ноль инжекта: только свои окна, список процессов, скриншот своей области и база.
-# Запуск: "Majestic Kassa.exe" | Тест: python majestic_kassa.py --selftest
-import asyncio
+# Majestic Helper - помощник игрока Majestic RP (GTA V).
+# Окно + настраиваемый оверлей. Ручной учёт денег, профили, графики,
+# лимиты, правила категорий, онлайн-трекинг и цены маркетплейса.
+# Ноль инжекта: только свои окна, список процессов и локальная база.
+# Запуск: "Majestic Helper.exe" | Тест: python majestic_kassa.py --selftest
 import calendar
-import concurrent.futures
-import csv
 import ctypes
-import difflib
+import csv
 import gc
 import gzip
 import hashlib
@@ -33,29 +30,26 @@ from pathlib import Path
 from tkinter import messagebox, ttk
 from tkinter.filedialog import asksaveasfilename
 
-try:
-    import customtkinter as ctk
-except Exception:
-    ctk = None
-
 # Тяжёлые библиотеки грузятся лениво, при первом реальном обращении:
-# запуск окна не ждёт PIL, numpy, mss, requests и winocr.
-Image = ImageDraw = ImageFont = ImageGrab = ImageTk = None
+# запуск окна не ждёт PIL и requests.
+Image = ImageDraw = ImageFont = ImageTk = None
+ImageChops = None
 _PIL_TRIED = False
 
 
 def _load_pil():
-    global Image, ImageDraw, ImageFont, ImageGrab, ImageTk, _PIL_TRIED
+    global Image, ImageDraw, ImageFont, ImageTk, ImageChops, _PIL_TRIED
     if _PIL_TRIED:
         return Image is not None
     _PIL_TRIED = True
     try:
-        from PIL import Image as _Image, ImageDraw as _ImageDraw
-        from PIL import ImageFont as _ImageFont, ImageGrab as _ImageGrab
+        from PIL import Image as _Image, ImageChops as _ImageChops
+        from PIL import ImageDraw as _ImageDraw
+        from PIL import ImageFont as _ImageFont
         from PIL import ImageTk as _ImageTk
         Image, ImageDraw, ImageFont = _Image, _ImageDraw, _ImageFont
-        ImageGrab, ImageTk = _ImageGrab, _ImageTk
-    except Exception:  # Pillow нужен только для автозачёта по экрану и скруглений
+        ImageTk, ImageChops = _ImageTk, _ImageChops
+    except Exception:  # Pillow нужен только для скруглений и отрисовки оверлея
         pass
     return Image is not None
 
@@ -66,39 +60,6 @@ def _lanczos():
         return 0
     return getattr(getattr(Image, "Resampling", Image), "LANCZOS")
 
-
-np = None
-_NP_TRIED = False
-
-
-def _load_numpy():
-    global np, _NP_TRIED
-    if _NP_TRIED:
-        return np is not None
-    _NP_TRIED = True
-    try:
-        import numpy as _np          # быстрая попиксельная проверка «кадр изменился?»
-        np = _np
-    except Exception:
-        pass
-    return np is not None
-
-
-mss = None
-_MSS_TRIED = False
-
-
-def _load_mss():
-    global mss, _MSS_TRIED
-    if _MSS_TRIED:
-        return mss is not None
-    _MSS_TRIED = True
-    try:
-        import mss as _mss           # лёгкий захват строго обрезанных зон экрана
-        mss = _mss
-    except Exception:
-        pass
-    return mss is not None
 
 
 ColorPicker = None
@@ -192,8 +153,8 @@ def fix_mojibake(text):
         return text
     return fixed or text
 
-APP = "Majestic Kassa"
-VERSION = "4.2"
+APP = "Majestic Helper"
+VERSION = "5.0"
 
 
 def app_dir():
@@ -258,8 +219,6 @@ HOTKEYS = {
     1: (MOD_CONTROL | MOD_ALT, 0x4D, "Ctrl+Alt+M  записать операцию"),
     2: (MOD_CONTROL | MOD_ALT, 0x4E, "Ctrl+Alt+N  открыть окно"),
     3: (MOD_CONTROL | MOD_ALT, 0x48, "Ctrl+Alt+H  скрыть/показать оверлей"),
-    4: (MOD_CONTROL | MOD_ALT, 0x49, "Ctrl+Alt+I  импорт покупок"),
-    5: (0, 0x77, "F8  авто-импорт покупок"),
 }
 WM_HOTKEY = 0x0312
 
@@ -294,7 +253,7 @@ MARKET_SERVER_LABEL = {code: city for code, city in MARKET_SERVERS}
 MARKET_SERVER_BY_CITY = {city: code for code, city in MARKET_SERVERS}
 MARKET_CREDIT = "Данные получены с majestic-rp.ru"
 DISCLAIMER_TEXT = (
-    "Majestic Kassa — неофициальная фанатская утилита для личного учёта "
+    "Majestic Helper — неофициальная фанатская утилита для личного учёта "
     "статистики. Не вмешивается в работу GTA5.exe, не автоматизирует "
     "действия и не даёт игрового преимущества. "
     "Данные получены с majestic-rp.ru")
@@ -321,9 +280,9 @@ MARKET_FILTERS = (
 )
 MARKET_FILTER_CATEGORIES = {key: cats for key, _label, cats in MARKET_FILTERS}
 MARKET_FILTER_LABELS = {key: label for key, label, _cats in MARKET_FILTERS}
-MARKET_CHUNK = 150         # строк таблицы цен за один тик after(5)
-HISTORY_CHUNK = 90         # строк истории за один тик after(10)
-MARKET_MAX_ROWS = 20000    # весь кэш (5000+ позиций) без обрезки таблицы
+MARKET_CHUNK = 100        # строк таблицы цен за один тик after(20)
+HISTORY_CHUNK = 60        # строк истории за один тик after(20)
+MARKET_MAX_ROWS = 1500    # таблица не раздувает Tk: остальное доступно поиском/фильтром
 MARKET_SORT_COLUMNS = ("item_name", "category", "min_price", "avg_price",
                        "max_price", "listings_count", "updated_at")
 IMAGE_WIKI_REFRESH_HOURS = 24
@@ -553,21 +512,6 @@ def fmt_signed(n):
 
 def signed(kind, amount):
     return amount if kind == "in" else -amount
-
-
-def parse_region(text):
-    try:
-        x, y, w, h = (int(v) for v in str(text).split(","))
-        return (x, y, w, h) if w > 3 and h > 3 else None
-    except Exception:
-        return None
-
-
-def parse_money(text):
-    digits = re.sub(r"\D", "", text or "")
-    if len(digits) < 2 or len(digits) > 12:
-        return None
-    return int(digits)
 
 
 # ---------------------------------------------------------------- база данных
@@ -814,7 +758,6 @@ class Kassa:
     def __init__(self, path=DB_PATH):
         self.path = Path(path)
         self.last_manual = None
-        self.chat_events = []      # расшифровки сообщений игры, ждут баланс
         self.db = sqlite3.connect(str(self.path), timeout=15.0)
         self.db.row_factory = sqlite3.Row
         self.db.create_function("py_lower", 1, lambda text: (text or "").lower())
@@ -855,6 +798,9 @@ class Kassa:
                 ON market_prices(item_name);
             CREATE INDEX IF NOT EXISTS idx_ops_ts ON ops(ts);
             CREATE INDEX IF NOT EXISTS idx_ops_item ON ops(item);
+            CREATE INDEX IF NOT EXISTS idx_ops_session ON ops(session_id);
+            CREATE INDEX IF NOT EXISTS idx_online_started ON online(started_at);
+            CREATE INDEX IF NOT EXISTS idx_sessions_started ON sessions(started_at);
             CREATE TABLE IF NOT EXISTS wiki_images_map(
                 name_key TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -865,9 +811,18 @@ class Kassa:
                 type TEXT NOT NULL DEFAULT '',
                 sub_category TEXT NOT NULL DEFAULT '',
                 is_clothes INTEGER NOT NULL DEFAULT 0,
+                is_vehicle INTEGER NOT NULL DEFAULT 0,
+                vehicle_class TEXT NOT NULL DEFAULT '',
+                max_speed TEXT NOT NULL DEFAULT '',
+                trunk TEXT NOT NULL DEFAULT '',
+                fuel TEXT NOT NULL DEFAULT '',
                 wiki_price INTEGER NOT NULL DEFAULT 0,
                 wiki_currency TEXT NOT NULL DEFAULT '',
                 gov_allowed TEXT NOT NULL DEFAULT '');
+            CREATE TABLE IF NOT EXISTS assets(
+                id INTEGER PRIMARY KEY, kind TEXT NOT NULL DEFAULT 'other',
+                name TEXT NOT NULL, value INTEGER NOT NULL DEFAULT 0,
+                note TEXT DEFAULT '', updated_at TEXT NOT NULL);
             INSERT OR IGNORE INTO state(key, value) VALUES ('cash', 0), ('bank', 0);
         """)
         cols = {r["name"] for r in self.db.execute("PRAGMA table_info(ops)")}
@@ -918,10 +873,28 @@ class Kassa:
                 "ALTER TABLE wiki_images_map ADD COLUMN gov_allowed "
                 "TEXT NOT NULL DEFAULT ''")
             self.db.execute("UPDATE wiki_images_map SET updated_at=''")
+        if "is_vehicle" not in wcols:
+            self.db.execute(
+                "ALTER TABLE wiki_images_map ADD COLUMN is_vehicle "
+                "INTEGER NOT NULL DEFAULT 0")
+            self.db.execute("UPDATE wiki_images_map SET updated_at=''")
+        for vcol in ("vehicle_class", "max_speed", "trunk", "fuel"):
+            if vcol not in wcols:
+                self.db.execute(
+                    f"ALTER TABLE wiki_images_map ADD COLUMN {vcol} "
+                    "TEXT NOT NULL DEFAULT ''")
         self.db.execute(
             "UPDATE wiki_images_map SET sub_category=type "
             "WHERE sub_category='' AND type<>''")
         self.db.commit()
+        if not self.get_setting("manual_only"):
+            # 5.0: учёт только ручной; старые флаги экранного автоучёта чистим один раз.
+            for key in ("ocr_on", "balance_poll_on", "lot_catch_on"):
+                self.db.execute("DELETE FROM settings WHERE key=?", (key,))
+            self.db.commit()
+            self.set_setting("manual_only", "1")
+        if self.get_setting("overlay_on") is None:
+            self.set_setting("overlay_on", "0")
 
     @staticmethod
     def _wiki_index_conn(conn, is_clothes):
@@ -1093,9 +1066,11 @@ class Kassa:
         """Сброс к первому запуску: история, цены, фото-каталог, правила, настройки."""
         with self.db:
             for table in ("ops", "sessions", "online", "market_prices",
-                          "wiki_images_map", "rules", "settings"):
+                          "wiki_images_map", "rules", "settings", "assets"):
                 self.db.execute(f"DELETE FROM {table}")
             self.db.execute("UPDATE state SET value=0")
+            self.db.execute(
+                "INSERT INTO settings(key, value) VALUES('overlay_on', '0')")
         self.db.commit()
 
     # --- деньги ---
@@ -1234,7 +1209,7 @@ class Kassa:
         return self.db.execute(sql, args).fetchall()
 
     def market_user_purchases(self):
-        """Нормализованное имя -> (последняя цена покупки, дата) из OCR/импорта."""
+        """Нормализованное имя -> (последняя цена покупки, дата) из ручных расходов."""
         result = {}
         rows = self.db.execute(
             "SELECT item, amount, ts FROM ops WHERE kind='out' "
@@ -1298,9 +1273,12 @@ class Kassa:
                     elif wiki_currency not in ("MC", "$"):
                         wiki_currency = "$"
                     gov_allowed = str(value.get("gov_allowed") or "").strip()
+                    is_vehicle = 1 if value.get("is_vehicle") else 0
+                    vcol = lambda k: str(value.get(k) or "").strip()
                     rich.append((key, str(name).strip(), url, source, ts, gender,
-                                 kind, sub, clothes, wiki_price, wiki_currency,
-                                 gov_allowed))
+                                 kind, sub, clothes, is_vehicle, vcol("vehicle_class"),
+                                 vcol("max_speed"), vcol("trunk"), vcol("fuel"),
+                                 wiki_price, wiki_currency, gov_allowed))
                 else:
                     url = str(value or "").strip()
                     if url.startswith(("http://", "https://")):
@@ -1308,15 +1286,20 @@ class Kassa:
             conn.executemany(
                 "INSERT INTO wiki_images_map"
                 "(name_key, name, url, source, updated_at, gender, type, "
-                "sub_category, is_clothes, wiki_price, wiki_currency, "
+                "sub_category, is_clothes, is_vehicle, vehicle_class, "
+                "max_speed, trunk, fuel, wiki_price, wiki_currency, "
                 "gov_allowed) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
                 "ON CONFLICT(name_key) DO UPDATE SET "
                 "name=excluded.name, url=excluded.url, source=excluded.source, "
                 "updated_at=excluded.updated_at, "
                 "gender=excluded.gender, type=excluded.type, "
                 "sub_category=excluded.sub_category, "
                 "is_clothes=excluded.is_clothes, "
+                "is_vehicle=excluded.is_vehicle, "
+                "vehicle_class=excluded.vehicle_class, "
+                "max_speed=excluded.max_speed, trunk=excluded.trunk, "
+                "fuel=excluded.fuel, "
                 "wiki_price=excluded.wiki_price, "
                 "wiki_currency=excluded.wiki_currency, "
                 "gov_allowed=excluded.gov_allowed",
@@ -1336,10 +1319,6 @@ class Kassa:
             return saved
         finally:
             conn.close()
-
-    def wiki_image_map(self):
-        return {row["name_key"]: row["url"] for row in self.db.execute(
-            "SELECT name_key, url FROM wiki_images_map")}
 
     def wiki_image_url(self, name):
         key = wiki_image_key(name)
@@ -1468,13 +1447,6 @@ class Kassa:
                 prices[key] = row["avg_price"]
         return prices
 
-    def market_lookup_table(self, server_id):
-        """[(название, категория, средняя цена)] активного сервера для нечёткого поиска."""
-        return [(row["item_name"], row["category"], int(row["avg_price"] or 0))
-                for row in self.db.execute(
-                    "SELECT item_name, category, avg_price FROM market_prices "
-                    "WHERE server_id=? AND avg_price>0", (server_id,))]
-
     def market_image_any(self, item_name, category=None):
         """Фото той же позиции с любого сервера (в базе бывают строки без image_url)."""
         if not item_name:
@@ -1507,60 +1479,6 @@ class Kassa:
             return row["image_url"] if row else ""
         except sqlite3.Error:
             return ""
-
-    def resolve_purchases_bg(self, items, server_id=None):
-        """Нечёткое сопоставление названий с ценами/каталогом в фоновом потоке."""
-        server_id = server_id or config_get("default_server_id", "RU1")
-        conn = self._connect_external()
-        try:
-            table = [(r["item_name"], r["category"], int(r["avg_price"] or 0))
-                     for r in conn.execute(
-                         "SELECT item_name, category, avg_price FROM market_prices "
-                         "WHERE server_id=? AND avg_price>0", (server_id,))]
-            wiki = {}
-            for r in conn.execute(
-                    "SELECT name, url, is_clothes FROM wiki_images_map"):
-                url = str(r["url"] or "")
-                low = url.lower()
-                if "/vehicles/" in low:
-                    cat = "vehicles"
-                elif "/inventory/" in low:
-                    cat = "items"
-                elif int(r["is_clothes"] or 0) == 1:
-                    cat = CLOTHES_CATEGORY
-                else:
-                    continue
-                wiki[r["name"]] = (url, cat)
-        finally:
-            conn.close()
-        return [resolve_purchase(item, table, wiki) for item in items]
-
-    def resolve_purchase_bg(self, item, server_id=None):
-        return self.resolve_purchases_bg([item], server_id)[0]
-
-    def recent_auto_out(self, since_ts, amount=None):
-        """Авто-расход после клика по лоту: кандидат на подтверждение покупки."""
-        sql = "SELECT * FROM ops WHERE source='auto' AND kind='out' AND ts>=?"
-        args = [since_ts]
-        if amount is not None:
-            sql += " AND amount=?"
-            args.append(int(amount))
-        return self.db.execute(sql + " ORDER BY id DESC LIMIT 1", args).fetchone()
-
-    def purchase_resolver(self, server_id=None):
-        """Функция item -> {name, category, avg, score, item} с кэшем на вызов."""
-        server_id = server_id or config_get("default_server_id", "RU1")
-        table = self.market_lookup_table(server_id)
-        wiki = self.wiki_image_map()
-        cache = {}
-
-        def resolve(item):
-            key = market_item_key(item)
-            if key not in cache:
-                cache[key] = resolve_purchase(item, table, wiki)
-            return cache[key]
-
-        return resolve
 
     def market_counts(self, server_id):
         return self.db.execute(
@@ -1598,6 +1516,9 @@ class Kassa:
                 return self._market_clothes_page(
                     conn, server_id, query, sort, desc, limit,
                     clothes_gender, clothes_type, clothes_gov)
+            if filter_key == "vehicles":
+                return self._market_vehicles_page(
+                    conn, server_id, query, sort, desc, limit)
             cats = MARKET_FILTER_CATEGORIES.get(filter_key)
             where, args = "server_id=?", [server_id]
             if cats:
@@ -1620,8 +1541,16 @@ class Kassa:
             updated = conn.execute(
                 f"SELECT MAX(updated_at) v FROM market_prices WHERE {where}",
                 args).fetchone()["v"]
-            wiki = {r["name_key"]: r["url"] for r in conn.execute(
-                "SELECT name_key, url FROM wiki_images_map")}
+            keys = sorted({
+                wiki_image_key(r["item_name"]) for r in rows
+                if r["item_name"] and wiki_image_key(r["item_name"])})
+            wiki = {}
+            for start in range(0, len(keys), 400):
+                chunk = keys[start:start + 400]
+                sql = ("SELECT name_key, url FROM wiki_images_map "
+                       "WHERE name_key IN (%s)" % ",".join("?" * len(chunk)))
+                wiki.update({r["name_key"]: r["url"]
+                             for r in conn.execute(sql, chunk)})
             return {"rows": [dict(r) for r in rows], "total": total,
                     "updated": updated, "purchases": self._market_purchases_conn(conn),
                     "wiki": wiki, "limit": int(limit)}
@@ -1673,12 +1602,9 @@ class Kassa:
             elif id(entry) not in used:
                 used.add(id(entry))
                 entry["market"] = item
-        wiki_urls = {}
         rows = []
         needle = (query or "").strip().lower()
         for entry in catalog:
-            if entry["url"]:
-                wiki_urls[entry["name_key"]] = entry["url"]
             name = entry["name"]
             market = entry["market"]
             market_priced = market is not None and any(
@@ -1746,8 +1672,6 @@ class Kassa:
             if needle and needle not in name.lower():
                 continue
             rows.append(market)
-            if market.get("image_url"):
-                wiki_urls[wiki_image_key(name)] = market["image_url"]
         col = sort if sort in MARKET_SORT_COLUMNS else "avg_price"
         if col in ("item_name", "category"):
             key_func = lambda r: str(r.get(col) or "").lower()
@@ -1758,6 +1682,121 @@ class Kassa:
         updated = max((r.get("updated_at") or "" for r in rows), default="")
         total = len(rows)
         rows = rows[:int(limit)]
+        wiki_urls = {}
+        for item in rows:
+            key = wiki_image_key(item.get("item_name") or "")
+            url = item.get("image_url") or ""
+            if key and url:
+                wiki_urls[key] = url
+        return {"rows": rows, "total": total, "updated": updated,
+                "purchases": self._market_purchases_conn(conn),
+                "wiki": wiki_urls, "limit": int(limit)}
+
+    def _market_vehicles_page(self, conn, server_id, query, sort, desc, limit):
+        """Транспорт: каталог Wiki (is_vehicle=1) + рыночные цены категории vehicles."""
+        catalog = []
+        by_key = {}
+        for r in conn.execute(
+                "SELECT name_key, name, url, sub_category, wiki_price, "
+                "wiki_currency, vehicle_class, max_speed, trunk, fuel "
+                "FROM wiki_images_map WHERE is_vehicle=1"):
+            name = (r["name"] or "").strip()
+            if not name:
+                continue
+            entry = {
+                "name_key": r["name_key"], "name": name,
+                "url": r["url"] or "", "sub_category": r["sub_category"] or "",
+                "wiki_price": int(r["wiki_price"] or 0),
+                "wiki_currency": r["wiki_currency"] or "",
+                "vehicle_class": r["vehicle_class"] or "",
+                "max_speed": r["max_speed"] or "",
+                "trunk": r["trunk"] or "", "fuel": r["fuel"] or "",
+                "market": None}
+            catalog.append(entry)
+            by_key[r["name_key"]] = entry
+        catalog_lower = [(entry["name"].lower(), entry) for entry in catalog]
+        used = set()
+        unmatched = []
+        for r in conn.execute(
+                "SELECT * FROM market_prices WHERE server_id=? "
+                "AND category='vehicles'", (server_id,)):
+            item = dict(r)
+            name = item.get("item_name") or ""
+            entry = by_key.get(wiki_image_key(name))
+            if entry is None:
+                low = name.lower()
+                for cat_name, cand in catalog_lower:
+                    if low and (low in cat_name or cat_name in low):
+                        entry = cand
+                        break
+            if entry is None:
+                unmatched.append(item)
+            elif id(entry) not in used:
+                used.add(id(entry))
+                entry["market"] = item
+        rows = []
+        needle = (query or "").strip().lower()
+        for entry in catalog:
+            name = entry["name"]
+            market = entry["market"]
+            market_priced = market is not None and any(
+                int(market.get(col) or 0) > 0
+                for col in ("min_price", "avg_price", "max_price"))
+            if market is not None:
+                item = dict(market)
+                if not market_priced:
+                    wp = entry["wiki_price"]
+                    item["min_price"] = item["avg_price"] = item["max_price"] = wp
+                if not item.get("image_url") and entry["url"]:
+                    item["image_url"] = entry["url"]
+            else:
+                wp = entry["wiki_price"]
+                item = {
+                    "item_name": name, "category": "vehicles",
+                    "server_id": server_id, "min_price": wp, "avg_price": wp,
+                    "max_price": wp, "listings_count": 0,
+                    "image_url": entry["url"], "item_id": "",
+                    "sub_category": entry["sub_category"], "gender": "",
+                    "updated_at": ""}
+            item["category"] = "vehicles"
+            item["wiki_price"] = entry["wiki_price"]
+            item["wiki_currency"] = entry["wiki_currency"]
+            item["price_source"] = (
+                "wiki" if entry["wiki_price"] and not market_priced
+                else "market" if market is not None else "none")
+            item["sub_category"] = (item.get("sub_category")
+                                    or entry["sub_category"])
+            item["vehicle_class"] = entry["vehicle_class"]
+            item["max_speed"] = entry["max_speed"]
+            item["trunk"] = entry["trunk"]
+            item["fuel"] = entry["fuel"]
+            if needle and needle not in name.lower():
+                continue
+            rows.append(item)
+        for market in unmatched:
+            name = market.get("item_name") or ""
+            market.setdefault("wiki_price", 0)
+            market.setdefault("wiki_currency", "")
+            market.setdefault("price_source", "market")
+            if needle and needle not in name.lower():
+                continue
+            rows.append(market)
+        col = sort if sort in MARKET_SORT_COLUMNS else "avg_price"
+        if col in ("item_name", "category"):
+            key_func = lambda r: str(r.get(col) or "").lower()
+        else:
+            key_func = lambda r: r.get(col) or 0
+        rows.sort(key=lambda r: str(r.get("item_name") or "").lower())
+        rows.sort(key=key_func, reverse=bool(desc))
+        updated = max((r.get("updated_at") or "" for r in rows), default="")
+        total = len(rows)
+        rows = rows[:int(limit)]
+        wiki_urls = {}
+        for item in rows:
+            key = wiki_image_key(item.get("item_name") or "")
+            url = item.get("image_url") or ""
+            if key and url:
+                wiki_urls[key] = url
         return {"rows": rows, "total": total, "updated": updated,
                 "purchases": self._market_purchases_conn(conn),
                 "wiki": wiki_urls, "limit": int(limit)}
@@ -1824,7 +1863,7 @@ class Kassa:
                         and r["category"] in MARKET_OP_CATEGORIES):
                     key = market_item_key(r["item"])
                     avg = prices.get(key, 0)
-                    if not avg and key:
+                    if not avg and key and key not in prices:
                         found = conn.execute(
                             "SELECT avg_price FROM market_prices WHERE server_id=? "
                             "AND py_lower(item_name)=? ORDER BY avg_price DESC LIMIT 1",
@@ -1836,8 +1875,7 @@ class Kassa:
                                 "ORDER BY LENGTH(item_name) ASC LIMIT 1",
                                 (server, f"%{key}%")).fetchone()
                         avg = int(found["avg_price"] or 0) if found else 0
-                        if avg:
-                            prices[key] = avg
+                        prices[key] = avg     # кэшируем и промах: не ищем повторно
                     if avg:
                         qty_match = re.search(r"×\s*(\d{1,4})\s*$", r["item"] or "")
                         qty = max(1, int(qty_match.group(1))) if qty_match else 1
@@ -2019,7 +2057,8 @@ class Kassa:
         row = self.last_op()
         return self.delete_op(row["id"]) if row else None
 
-    def ops(self, since=None, search="", kind=None, account=None, category=None):
+    def ops(self, since=None, search="", kind=None, account=None, category=None,
+            limit=None):
         sql, args = "SELECT * FROM ops WHERE 1=1", []
         if since:
             sql += " AND ts >= ?"
@@ -2036,7 +2075,11 @@ class Kassa:
         if category:
             sql += " AND category=?"
             args.append(category)
-        return self.db.execute(sql + " ORDER BY id DESC", args).fetchall()
+        sql += " ORDER BY id DESC"
+        if limit is not None:
+            sql += " LIMIT ?"
+            args.append(int(limit))
+        return self.db.execute(sql, args).fetchall()
 
     def categories(self):
         return [row["category"] for row in self.db.execute(
@@ -2093,60 +2136,41 @@ class Kassa:
         exp = [(r["c"], r["t"]) for r in rows if r["kind"] == "out"][:limit]
         return inc, exp
 
-    # --- автозачёт ---
-    def auto_sync(self, account, value):
-        """Экран показывает новый баланс счёта. Возвращает 'in'/'out' или None."""
-        value = int(value)
-        if value < 0:
+
+    # --- имущество (активы) ---
+    def assets(self):
+        return self.db.execute(
+            "SELECT * FROM assets ORDER BY value DESC, id").fetchall()
+
+    def assets_total(self):
+        row = self.db.execute("SELECT COALESCE(SUM(value),0) v FROM assets").fetchone()
+        return int(row["v"] or 0) if row else 0
+
+    def add_asset(self, kind, name, value, note=""):
+        name = str(name or "").strip()
+        value = max(0, int(value or 0))
+        if not name:
             return None
-        prev = self.balance(account)
-        if self.get_setting(f"ocr_ready_{account}", "0") != "1":
-            self.set_balance(account, value)          # первое чтение = точка отсчёта
-            self.set_setting(f"ocr_ready_{account}", "1")
-            return None
-        diff = value - prev
-        if diff == 0:
-            return None
-        lm = self.last_manual
-        if (lm and lm["account"] == account and lm["delta"] == -diff
-                and (datetime.now() - lm["ts"]).total_seconds() < 180):
-            self.set_balance(account, value)          # ручная запись уже объяснила разницу
-            self.last_manual = None
-            return None
-        kind = "in" if diff > 0 else "out"
-        remaining = abs(diff)
-        explained = 0
-        now = datetime.now()
-        if diff < 0:
-            # Покупка уже записана по уведомлению (баланс ещё не обновлён):
-            # не плодим второй расход, просто выравниваем баланс.
-            since = (now - timedelta(seconds=180)).strftime(TS)
-            notified = self.db.execute(
-                "SELECT id FROM ops WHERE source='lot' AND kind='out' "
-                "AND amount=? AND note='notify' AND ts>=? ORDER BY id DESC LIMIT 1",
-                (abs(diff), since)).fetchone()
-            if notified:
-                self.db.execute(
-                    "UPDATE ops SET note='confirmed', account=? WHERE id=?",
-                    (account, notified["id"]))
-                self.set_balance(account, value)
-                return "out"
-        for event in list(self.chat_events):
-            if event["used"] or event["kind"] != kind:
-                continue
-            if (now - event["ts"]).total_seconds() > 90:
-                continue
-            if event["amount"] > remaining:
-                continue
-            self.add(kind, event["amount"], account, event["category"],
-                     event["item"], source="auto")
-            event["used"] = True
-            remaining -= event["amount"]
-            explained += 1
-        if remaining or not explained:       # остаток или причина не нашлась
-            self.add(kind, remaining, account, "Авто", "Авто", source="auto")
-        self.set_balance(account, value)
-        return kind
+        cur = self.db.execute(
+            "INSERT INTO assets(kind, name, value, note, updated_at) VALUES (?,?,?,?,?)",
+            (str(kind or "other"), name, value, str(note or "").strip(), now()))
+        self.db.commit()
+        return cur.lastrowid
+
+    def update_asset(self, asset_id, kind, name, value, note=""):
+        name = str(name or "").strip()
+        if not name:
+            return False
+        self.db.execute(
+            "UPDATE assets SET kind=?, name=?, value=?, note=?, updated_at=? WHERE id=?",
+            (str(kind or "other"), name, max(0, int(value or 0)),
+             str(note or "").strip(), now(), int(asset_id)))
+        self.db.commit()
+        return True
+
+    def delete_asset(self, asset_id):
+        self.db.execute("DELETE FROM assets WHERE id=?", (int(asset_id),))
+        self.db.commit()
 
     def add_transfer(self, amount, from_account, to_account,
                      item=NEUTRAL_TRANSFER_CATEGORY):
@@ -2163,110 +2187,11 @@ class Kassa:
                 "item, source) VALUES (?,?,?,?,?,?,?,?)",
                 (ts, sid, kind, amount, account, NEUTRAL_TRANSFER_CATEGORY,
                  item, "auto"))
+        self._apply(from_account, -amount)
+        self._apply(to_account, amount)
         self.db.commit()
         return sid
 
-    def reconcile(self, account, value):
-        """«Проверить сейчас»: выровнять баланс по экрану без записи дохода/расхода."""
-        value = int(value)
-        if value < 0:
-            return
-        self.set_balance(account, value)
-        self.set_setting(f"ocr_ready_{account}", "1")
-        if self.last_manual and self.last_manual["account"] == account:
-            self.last_manual = None
-
-    def split_import(self, rows):
-        """Убирает уже импортированные покупки, чтобы повторный скан не дублил."""
-        existing = {}
-        for r in self.db.execute("SELECT item, amount, ts FROM ops WHERE source='import'"):
-            key = ((r["ts"] or "")[:10], int(r["amount"] or 0))
-            existing.setdefault(key, []).append(
-                (normalize_item_name(r["item"]), item_quantity(r["item"])))
-        today = datetime.now().date().isoformat()
-        fresh = []
-        for row in rows:
-            key = (row.get("date") or today, int(row["amount"]))
-            name = (normalize_item_name(row["item"]), item_quantity(row["item"]))
-            bucket = existing.get(key) or []
-            hit = None
-            for index, other in enumerate(bucket):
-                if other[1] != name[1]:
-                    continue
-                if other[0] == name[0] or difflib.SequenceMatcher(
-                        None, other[0], name[0]).ratio() >= 0.75:
-                    hit = index
-                    break
-            if hit is not None:
-                bucket.pop(hit)
-                continue
-            fresh.append(row)
-        return fresh, len(rows) - len(fresh)
-
-    def import_purchases(self, rows, account, server_id=None):
-        resolve = self.purchase_resolver(server_id)
-        today = datetime.now().date().isoformat()
-        auto_rows = self.db.execute(
-            "SELECT * FROM ops WHERE source='auto' AND kind='out' AND account=? "
-            "ORDER BY id", (account,)).fetchall()
-        used = set()
-        for row in rows:
-            item = (row.get("item") or "").strip()
-            day = row.get("date") or today
-            res = resolve(item)
-            matched = res["score"] > 0
-            category = res["category"] if matched else "Маркетплейс"
-            display = display_with_quantity(res["name"], item) if matched else item
-            match = None
-            for r in auto_rows:
-                if r["id"] in used or r["amount"] != row["amount"]:
-                    continue
-                if (r["ts"] or "")[:10] != day:
-                    continue
-                cat = r["category"] or ""
-                if (cat in ("Авто", "Покупка")
-                        or (item and item.lower() in (r["item"] or "").lower())):
-                    match = r
-                    break
-            if match:
-                # Автозачёт уже списал эту сумму — не дублируем расход, а уточняем запись.
-                used.add(match["id"])
-                self.db.execute(
-                    "UPDATE ops SET category=?, item=?, source='import' "
-                    "WHERE id=?", (category, display, match["id"]))
-                continue
-            ts = f"{row['date']} 12:00:00" if row.get("date") else None
-            self.add("out", row["amount"], account, category,
-                     display, source="import", apply=False, ts=ts)
-        self.db.commit()
-        return len(rows)
-
-    def lot_record_notify(self, lot, account):
-        """Покупка подтверждена уведомлением: пишем в историю без правки баланса."""
-        self.add("out", lot["total_price"], account, lot["category"],
-                 lot["item"], source="lot", apply=False, ts=lot.get("ts"))
-        row = self.last_op()
-        if row:
-            self.db.execute("UPDATE ops SET note='notify' WHERE id=?", (row["id"],))
-            self.db.commit()
-        return row
-
-    def lot_apply_auto(self, op_id, lot, account):
-        """Баланс сам записал расход — заменяем его данными распознанного лота."""
-        self.db.execute(
-            "UPDATE ops SET account=?, category=?, item=?, source='lot', "
-            "note='purchase' WHERE id=?",
-            (account, lot["category"], lot["item"], op_id))
-        self.db.commit()
-        return self.db.execute("SELECT * FROM ops WHERE id=?", (op_id,)).fetchone()
-
-    def lot_attach_notified(self, op_id, auto_op_id, account, amount):
-        """Уведомление уже записало лот; авто-дубль удаляем, не трогая баланс."""
-        self.db.execute("DELETE FROM ops WHERE id=?", (auto_op_id,))
-        self.db.execute(
-            "UPDATE ops SET account=?, amount=? WHERE id=?",
-            (account, int(amount), op_id))
-        self.db.commit()
 
     def export_csv(self):
         path = BASE / f"kassa_{datetime.now():%Y%m%d_%H%M%S}.csv"
@@ -2526,10 +2451,27 @@ def _http_get(url, headers=None, timeout=20):
 
 
 def _market_request(url, headers, timeout):
-    """Запрос к API: curl_cffi (impersonate='chrome') с фоллбэком на urllib.
+    """Запрос к API: urllib, при блокировке (403-HTML/429/503) — curl_cffi.
 
     -> (status, body_bytes). Исключения сети пробрасываются как есть.
     """
+    import urllib.error
+    import urllib.request
+    request = urllib.request.Request(url, headers=headers)
+    blocked = None
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return int(getattr(response, "status", 200)), response.read()
+    except urllib.error.HTTPError as exc:
+        body = _http_error_body(exc)
+        # 403 от самого API (JSON) — это ответ, а не блокировка Cloudflare.
+        if exc.code not in (403, 429, 503) or (
+                exc.code == 403 and body.lstrip()[:1] not in (b"", b"<")):
+            return int(exc.code), body
+        blocked = (int(exc.code), body)
+        pending = None
+    except Exception as exc:
+        pending = exc
     session = _cffi_session()
     if session is not None:
         try:
@@ -2545,18 +2487,21 @@ def _market_request(url, headers, timeout):
                 session.close()
             except Exception:
                 pass
-    import urllib.error
-    import urllib.request
-    request = urllib.request.Request(url, headers=headers)
+    if blocked is not None:
+        return blocked
+    raise pending
+
+
+def _http_error_body(exc):
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return int(getattr(response, "status", 200)), response.read()
-    except urllib.error.HTTPError as exc:
-        try:
-            body = exc.read() if hasattr(exc, "read") else b""
-        except Exception:
-            body = b""
-        return int(exc.code), body or b""
+        body = exc.read() if hasattr(exc, "read") else b""
+    except Exception:
+        body = b""
+    try:
+        exc.close()
+    except Exception:
+        pass
+    return body or b""
 
 
 def _http_error_detail(raw_body, limit=80):
@@ -2693,6 +2638,7 @@ USER32 = ctypes.WinDLL("user32", use_last_error=True)
 GDI32 = ctypes.WinDLL("gdi32", use_last_error=True)
 
 
+GAME_EXE_NAMES = ("gta5.exe", "altv.exe", "majestic.exe", "rage multiplayer.exe")
 _GAME_RUNNING_CACHE = False
 _GAME_RUNNING_TS = 0.0
 _GAME_RUNNING_BUSY = False
@@ -2710,7 +2656,7 @@ def _game_running_probe():
             pe.dwSize = ctypes.sizeof(pe)
             ok = K32.Process32FirstW(snap, ctypes.byref(pe))
             while ok:
-                if pe.szExeFile.lower() in ("gta5.exe", "altv.exe"):
+                if pe.szExeFile.lower() in GAME_EXE_NAMES:
                     found = True
                     break
                 ok = K32.Process32NextW(snap, ctypes.byref(pe))
@@ -2763,7 +2709,7 @@ def process_exe_name(pid):
 
 
 def game_foreground():
-    """Активное окно принадлежит gta5.exe? Автозачёт смотрит экран только тогда."""
+    """Активное окно принадлежит gta5.exe? Оверлей показывается только в игре."""
     try:
         USER32.GetForegroundWindow.restype = wintypes.HWND
         USER32.GetWindowThreadProcessId.argtypes = [wintypes.HWND,
@@ -2774,7 +2720,7 @@ def game_foreground():
             return False
         pid = wintypes.DWORD(0)
         USER32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        return process_exe_name(pid.value) in ("gta5.exe", "altv.exe")
+        return process_exe_name(pid.value) in GAME_EXE_NAMES
     except Exception:
         return False
 
@@ -2817,7 +2763,7 @@ def game_window_active():
             return True
         pid = wintypes.DWORD(0)
         USER32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        return process_exe_name(pid.value) in ("gta5.exe", "altv.exe")
+        return process_exe_name(pid.value) in GAME_EXE_NAMES
     except Exception:
         return False
 
@@ -2840,7 +2786,7 @@ def make_click_through(win):
 
 
 def exclude_from_capture(win):
-    """Оверлей не попадает в скриншоты: иначе OCR читает собственные цифры."""
+    """Оверлей не попадает в скриншоты и запись экрана."""
     try:
         win.update_idletasks()
         hwnd = USER32.GetParent(win.winfo_id()) or win.winfo_id()
@@ -2848,21 +2794,6 @@ def exclude_from_capture(win):
             USER32.SetWindowDisplayAffinity(hwnd, 0x1)       # WDA_MONITOR
     except Exception:
         pass
-
-
-def rects_overlap(a, b):
-    return (a[0] < b[0] + b[2] and b[0] < a[0] + a[2]
-            and a[1] < b[1] + b[3] and b[1] < a[1] + a[3])
-
-
-def expand_region(region, pad=6):
-    """Чуть больше захват OCR, чтобы крайняя цифра не обрезалась."""
-    x, y, w, h = region
-    vx, vy = USER32.GetSystemMetrics(76), USER32.GetSystemMetrics(77)
-    vw, vh = USER32.GetSystemMetrics(78), USER32.GetSystemMetrics(79)
-    x0, y0 = max(vx, x - pad), max(vy, y - pad)
-    x1, y1 = min(vx + vw, x + w + pad), min(vy + vh, y + h + pad)
-    return (x0, y0, max(1, x1 - x0), max(1, y1 - y0))
 
 
 def start_hotkeys(q, failed):
@@ -2883,7 +2814,7 @@ def start_hotkeys(q, failed):
 # ---------------------------------------------------------------- система
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-RUN_VALUE = "MajesticKassa"
+RUN_VALUE = "MajesticHelper"
 
 
 def autostart_command():
@@ -2978,7 +2909,7 @@ def single_instance():
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     k32.CreateMutexW.restype = wintypes.HANDLE
     ctypes.set_last_error(0)          # иначе можно поймать чужой ERROR_ALREADY_EXISTS
-    MUTEX_HANDLE = k32.CreateMutexW(None, False, "MajesticKassa_SingleInstance")
+    MUTEX_HANDLE = k32.CreateMutexW(None, False, "MajesticHelper_SingleInstance")
     return ctypes.get_last_error() != 183  # ERROR_ALREADY_EXISTS
 
 
@@ -3076,12 +3007,16 @@ class Tray:
             wc.cbSize = ctypes.sizeof(wc)
             wc.lpfnWndProc = ctypes.cast(self._proc, ctypes.c_void_p).value
             wc.hInstance = k.GetModuleHandleW(None)
-            wc.lpszClassName = "MajesticKassaTray"
-            u.RegisterClassExW(ctypes.byref(wc))
-            self.hwnd = u.CreateWindowExW(0, "MajesticKassaTray", "Majestic Kassa",
+            wc.lpszClassName = "MajesticHelperTray"
+            if not u.RegisterClassExW(ctypes.byref(wc)):
+                err = ctypes.get_last_error()
+                if err != 1410:                  # ERROR_CLASS_ALREADY_EXISTS
+                    self.error = f"RegisterClassExW failed: {err}"
+                    return
+            self.hwnd = u.CreateWindowExW(0, "MajesticHelperTray", "Majestic Helper",
                                           0, 0, 0, 0, 0, None, None, wc.hInstance, None)
             if not self.hwnd:
-                self.hwnd = None
+                self.error = f"CreateWindowExW failed: {ctypes.get_last_error()}"
                 return
             nid = NOTIFYICONDATAW()
             nid.cbSize = ctypes.sizeof(nid)
@@ -3090,8 +3025,12 @@ class Tray:
             nid.uFlags = 0x1 | 0x2 | 0x4          # MESSAGE | ICON | TIP
             nid.uCallbackMessage = TRAY_MSG
             nid.hIcon = self._icon()
-            nid.szTip = "Majestic Kassa — открыть окно"
+            nid.szTip = "Majestic Helper — открыть окно"
             if not s.Shell_NotifyIconW(0, ctypes.byref(nid)):
+                self.error = (f"Shell_NotifyIconW(NIM_ADD) failed: "
+                              f"{ctypes.get_last_error()}")
+                u.DestroyWindow(self.hwnd)
+                self.hwnd = None
                 return
             self.nid = nid
         except Exception as exc:
@@ -3106,6 +3045,14 @@ class Tray:
             self.u.DispatchMessageW(ctypes.byref(msg))
 
     def _icon(self):
+        try:
+            ico = resource_path("icon.ico")
+            if ico.is_file():
+                icon = self.u.LoadImageW(None, str(ico), 1, 0, 0, 0x10)
+                if icon:
+                    return icon
+        except Exception:
+            pass
         try:
             img = _logo_image(256)
             if img is not None:
@@ -3144,7 +3091,7 @@ class Tray:
     def _menu(self, hwnd):
         u = self.u
         menu = u.CreatePopupMenu()
-        u.AppendMenuW(menu, 0, TRAY_OPEN, "Открыть Majestic Kassa")
+        u.AppendMenuW(menu, 0, TRAY_OPEN, "Открыть Majestic Helper")
         u.AppendMenuW(menu, 0, TRAY_OVERLAY, "Показать / скрыть оверлей")
         u.AppendMenuW(menu, 0, TRAY_NEW_OP, "Новая операция…")
         u.AppendMenuW(menu, 0x800, 0, None)       # MF_SEPARATOR
@@ -3224,1788 +3171,6 @@ def open_database():
         name = "Основной" if "Основной" in files else next(iter(files))
     write_last_profile(name)
     return Kassa(files[name]), name
-
-
-# ---------------------------------------------------------------- OCR
-
-OCR_SCRIPT = r'''param([string]$Path, [switch]$Json)
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-Add-Type -AssemblyName System.Runtime.WindowsRuntime
-$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
-    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
-    $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
-function Await($WinRtTask, $ResultType) {
-    $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)
-    $netTask = $asTask.Invoke($null, @($WinRtTask))
-    $netTask.Wait(-1) | Out-Null
-    $netTask.Result
-}
-[Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime] | Out-Null
-[Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime] | Out-Null
-[Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType = WindowsRuntime] | Out-Null
-$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($Path)) ([Windows.Storage.StorageFile])
-$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
-$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
-$bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
-$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
-if (-not $engine) { Write-Output "NO_ENGINE"; exit 2 }
-$result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
-if ($Json) {
-    $items = New-Object System.Collections.ArrayList
-    foreach ($line in $result.Lines) {
-        $x1 = [double]::MaxValue; $y1 = [double]::MaxValue; $x2 = 0.0; $y2 = 0.0
-        foreach ($word in $line.Words) {
-            $r = $word.BoundingRect
-            $x1 = [Math]::Min($x1, $r.X)
-            $y1 = [Math]::Min($y1, $r.Y)
-            $x2 = [Math]::Max($x2, $r.X + $r.Width)
-            $y2 = [Math]::Max($y2, $r.Y + $r.Height)
-        }
-        [void]$items.Add([pscustomobject]@{
-            text = $line.Text; x = [int]$x1; y = [int]$y1
-            w = [int]($x2 - $x1); h = [int]($y2 - $y1) })
-    }
-    Write-Output (ConvertTo-Json -Compress -Depth 4 -InputObject $items)
-} else {
-    Write-Output $result.Text
-}
-'''
-
-
-def _windows_ocr_raw(path, json_mode=False):
-    """Windows.Media.Ocr; None — движок недоступен/сломан, '' — текста нет."""
-    script = Path(tempfile.gettempdir()) / "majestic_kassa_ocr.ps1"
-    try:
-        if not script.exists() or script.read_text(encoding="utf-8-sig") != OCR_SCRIPT:
-            script.write_text(OCR_SCRIPT, encoding="utf-8-sig")
-    except OSError:
-        return None
-    args = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-            "-File", str(script), str(Path(path).resolve())]
-    if json_mode:
-        args.append("-Json")
-    try:
-        proc = subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=25, creationflags=0x08000000)
-    except Exception:
-        return None
-    out = (proc.stdout or "").strip()
-    if proc.returncode != 0 or out == "NO_ENGINE":
-        return None
-    return out
-
-
-# Основной OCR — нативный Windows.Media.Ocr через лёгкий пакет winocr:
-# без ONNX/PyTorch и без 150+ МБ весов в ОЗУ. PowerShell-скрипт — только фоллбэк.
-# Все вызовы winocr идут только через один выделенный поток (WinRT/COM),
-# чтобы не конфликтовать с Tkinter и не подвешивать окно.
-_OCR_TIMEOUT = 2.5
-_WINOCR_DISABLED = False
-_WINOCR_FAILS = 0
-_WINOCR_STATE = threading.local()
-
-
-def _winocr_com_init():
-    """COM MTA один раз на поток до первого вызова WinRT."""
-    if getattr(_WINOCR_STATE, "com_done", False):
-        return
-    _WINOCR_STATE.com_done = True
-    try:
-        ctypes.windll.ole32.CoInitializeEx(0, 0)
-    except Exception:
-        pass
-
-
-def _winocr_fail():
-    global _WINOCR_FAILS, _WINOCR_DISABLED
-    _WINOCR_FAILS += 1
-    if _WINOCR_FAILS >= 2:
-        _WINOCR_DISABLED = True
-
-
-_OCR_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
-    max_workers=1, thread_name_prefix="winocr",
-    initializer=_winocr_com_init)
-
-
-def _winocr_field(obj, name, default=None):
-    if isinstance(obj, dict):
-        return obj.get(name, default)
-    return getattr(obj, name, default)
-
-
-def _winocr_parse_lines(result):
-    items = []
-    for line in _winocr_field(result, "lines", None) or []:
-        text = str(_winocr_field(line, "text", "") or "").strip()
-        if not text:
-            continue
-        x1 = y1 = None
-        x2 = y2 = 0.0
-        for word in _winocr_field(line, "words", None) or []:
-            rect = _winocr_field(word, "bounding_rect", None)
-            if rect is None:
-                continue
-            try:
-                wx = float(_winocr_field(rect, "x", 0) or 0)
-                wy = float(_winocr_field(rect, "y", 0) or 0)
-                ww = float(_winocr_field(rect, "width", 0) or 0)
-                wh = float(_winocr_field(rect, "height", 0) or 0)
-            except (TypeError, ValueError):
-                continue
-            x1 = wx if x1 is None else min(x1, wx)
-            y1 = wy if y1 is None else min(y1, wy)
-            x2 = max(x2, wx + ww)
-            y2 = max(y2, wy + wh)
-        if x1 is None:
-            rect = _winocr_field(line, "bounding_rect", None)
-            if rect is not None:
-                try:
-                    x1 = float(_winocr_field(rect, "x", 0) or 0)
-                    y1 = float(_winocr_field(rect, "y", 0) or 0)
-                    x2 = x1 + float(_winocr_field(rect, "width", 0) or 0)
-                    y2 = y1 + float(_winocr_field(rect, "height", 0) or 0)
-                except (TypeError, ValueError):
-                    x1 = y1 = x2 = y2 = 0.0
-            else:
-                x1 = y1 = x2 = y2 = 0.0
-        items.append({"text": text, "x": int(round(x1)), "y": int(round(y1)),
-                      "w": int(round(x2 - x1)), "h": int(round(y2 - y1))})
-    if not items:
-        text = str(_winocr_field(result, "text", "") or "").strip()
-        if text:
-            items.append({"text": text, "x": 0, "y": 0, "w": 0, "h": 0})
-    return items
-
-
-def _winocr_worker(image):
-    """Только поток winocr: COM MTA уже инициализирован, разбор результата."""
-    global _WINOCR_FAILS
-    if _WINOCR_DISABLED:
-        return None
-    _winocr_com_init()
-    try:
-        import winocr
-    except Exception:
-        _winocr_fail()
-        return None
-    try:
-        sync_fn = getattr(winocr, "recognize_pil_sync", None)
-        if sync_fn is not None:
-            result = sync_fn(image, lang="ru")
-        else:
-            async_fn = getattr(winocr, "recognize_pil", None)
-            if async_fn is None:
-                _winocr_fail()
-                return None
-            loop = getattr(_WINOCR_STATE, "loop", None)
-            if loop is None or loop.is_closed():
-                loop = asyncio.new_event_loop()
-                asyncio.set_event_loop(loop)
-                _WINOCR_STATE.loop = loop
-            result = async_fn(image, lang="ru")
-            if hasattr(result, "__await__"):
-                result = loop.run_until_complete(result)
-    except Exception:
-        _winocr_fail()
-        return None
-    if result is None:
-        _winocr_fail()
-        return None
-    _WINOCR_FAILS = 0
-    return _winocr_parse_lines(result)
-
-
-def _winocr_lines(image):
-    """PIL Image -> [{'text','x','y','w','h'}]. None — сбой/таймаут (фоллбэк)."""
-    if _WINOCR_DISABLED:
-        return None
-    future = None
-    try:
-        future = _OCR_EXECUTOR.submit(_winocr_worker, image)
-        return future.result(timeout=_OCR_TIMEOUT)
-    except Exception:
-        if future is not None:
-            future.cancel()
-        _winocr_fail()
-        return None
-
-
-def ocr_raw(path, json_mode=False):
-    """winocr (Windows OCR, ru) первым; PowerShell Windows OCR — фоллбэк."""
-    _load_pil()
-    items = None
-    if Image is not None:
-        try:
-            with Image.open(path) as img:
-                img.load()
-                rgb = img.convert("RGB")
-            items = _winocr_lines(rgb)
-        except Exception:
-            items = None
-    if items is not None:
-        if json_mode:
-            return json.dumps(items, ensure_ascii=False)
-        return "\n".join(item["text"] for item in items)
-    raw = _windows_ocr_raw(path, json_mode)
-    if raw:
-        if not json_mode:
-            return raw
-        try:
-            json.loads(raw)
-            return raw
-        except Exception:
-            pass
-    return ""
-
-
-def ocr_file(path):
-    return ocr_raw(path, False)
-
-
-def ocr_lines(path):
-    raw = ocr_raw(path, True)
-    try:
-        data = json.loads(raw)
-    except Exception:
-        return []
-    if isinstance(data, dict):
-        data = [data]
-    return data if isinstance(data, list) else []
-
-
-def _fallback_lines(path):
-    """PowerShell Windows OCR без повторной попытки winocr (после таймаута)."""
-    raw = _windows_ocr_raw(path, True)
-    try:
-        data = json.loads(raw)
-    except Exception:
-        return []
-    if isinstance(data, dict):
-        data = [data]
-    return data if isinstance(data, list) else []
-
-
-def ocr_pil_lines(image, tmp_name="majestic_kassa_ocr_tmp.png"):
-    """PIL Image -> строки OCR через winocr; фоллбэк на PowerShell Windows OCR."""
-    items = _winocr_lines(image)
-    if items is not None:
-        return items
-    path = Path(tempfile.gettempdir()) / tmp_name
-    try:
-        image.save(path)
-    except OSError:
-        return []
-    return _fallback_lines(path)
-
-
-MONEY_GROUP = re.compile(r"\d{1,3}(?:[ \u00a0]\d{3})+")
-CURRENCY = re.compile(r"[$₽€]")
-CLEAN_MONEY = re.compile(r"\s*[$₽€]?\s*\d[\d \u00a0]*\s*")
-
-
-def money_in_text(text):
-    """Достаёт сумму из строки HUD. Даты, время и мелкие числа не трогает."""
-    text = text or ""
-    if CURRENCY.search(text):
-        digits = re.sub(r"\D", "", text)
-        return int(digits) if 1 <= len(digits) <= 12 else None
-    match = MONEY_GROUP.search(text)
-    if match:
-        return int(re.sub(r"\D", "", match.group()))
-    return None
-
-
-def money_from_text(text):
-    """Из области с цифрами берёт самую крупную сумму по строкам, не склеивая их."""
-    best = None
-    for line in (text or "").splitlines():
-        value = money_in_text(line)
-        if value and (best is None or value > best):
-            best = value
-    return best
-
-
-# --- сообщения игры: «Получено $5 000», «Вы оплатили штраф $1 200» ----------
-
-CHAT_INCOME = ("получ", "зачисл", "начисл", "заработ", "зарплат", "продал",
-               "продано", "продан", "продажа", "наград", "бонус", "клад",
-               "дивиденд", "прибыл", "доход", "выигр", "сдал", "реализ", "сбыл")
-CHAT_EXPENSE = ("оплат", "оплач", "потрат", "куп", "покуп", "штраф", "аренд",
-                "списан", "снят", "ремонт", "заправ", "топлив", "стоимост",
-                "заплат", "расход", "потер", "заказ", "приобр")
-CHAT_SYSTEM = ("система", "сервер", "уведомление", "банк", "бот", "авто",
-               "мэрия", "полиция", "больница", "маркетплейс", "маркет",
-               "магазин")
-CHAT_CATEGORY = (("зарплат", "Зарплата"), ("заработ", "Зарплата"),
-                 ("маркетплейс", "Маркетплейс"), ("маркет", "Маркетплейс"),
-                 ("работ", "Работы"), ("транспорт", "Транспорт"),
-                 ("прода", "Продажа"), ("фарм", "Фарм"),
-                 ("клад", "Клад"), ("штраф", "Штраф"), ("аренд", "Аренда"),
-                 ("топлив", "Топливо"), ("заправ", "Топливо"),
-                 ("ремонт", "Ремонт"), ("покуп", "Покупка"),
-                 ("куп", "Покупка"), ("приобр", "Покупка"),
-                 ("перевод", "Перевод"), ("бизнес", "Бизнес"))
-MONEY_AFTER = re.compile(
-    r"([+\-−]?)\s*[$₽€]\s*(\d{1,3}(?:[ \u00a0.,]\d{3})*|\d+)")
-MONEY_BEFORE = re.compile(
-    r"([+\-−]?)\s*(\d{1,3}(?:[ \u00a0.,]\d{3})*|\d+)\s*(?:[$₽€]|руб)", re.I)
-TRADE_VERBS = re.compile(
-    r"\b(?:куп(?:ил[аи]?|или|лен[аоы]?|ив)|"
-    r"приобр(?:[её]л[аи]?|ели|етен[аоы]?|етён[аоы]?)|"
-    r"покупк[аи]?|покупа(?:ю|ют|ет)?|"
-    r"продал[аи]?|продано|продан[аоы]?|продаж[аиу]?|"
-    r"реализовал[аи]?|реализовано|сбыл[аи]?)\b", re.I)
-CHANNEL_RE = re.compile(
-    r"^\s*(?:\[?\d{1,2}:\d{2}(?::\d{2})?\]?\s*)?"
-    r"(?:\[\s*)?(?:маркетплейс|маркет|marketplace)(?:\s*\])?\s*"
-    r"(?:[:|\-—]\s*|\s+)", re.I)
-QTY_WORD_RE = re.compile(
-    r"(?i)(?:\bв\s+)?(?:кол-?в[ое]|количеств[а-яё]*)\s*[:=]?\s*(\d{1,4})")
-CAR_X_MODEL = re.compile(r"(?i)\b(?:bmw|бмв)\s+[xх][1-7]\b")
-QTY_RE = re.compile(
-    r"(?<![\w])(?:"
-    r"\(?\s*(?P<pre>[xх×*])\s*(?P<pnum>\d{1,4})\s*\)?"
-    r"|\(?\s*(?P<num>\d{1,4})\s*"
-    r"(?P<unit>(?i:шт\.?|штук[а-яё]*|ед\.?|единиц[а-яё]*)|[xх×*])\s*\)?"
-    r")(?![\w])")
-TRADE_FILLER = re.compile(
-    r"(?i)\b(?:вы|успешно|только\s+что|сейчас|предмет[а-яё]*|товар[а-яё]*|"
-    r"вещь|лот[а-яё]*|позици[а-яё]*|в\s+количестве|количество|кол-?во|"
-    r"цена|стоимость|сумма|игрок[а-яё]*|списан[аоы]?|зачислен[аоы]?|"
-    r"оплачен[аоы]?|оплата|списание|зачисление|за|по|на|у|от)\b")
-
-
-def split_item_quantity(text):
-    """'Жерех x2' / '2 шт. Жерех' / '(x2)' -> ('Жерех', 2). Без метки -> (текст, None)."""
-    text = str(text or "")
-    qty = None
-    for pattern in (() if CAR_X_MODEL.search(text) else (QTY_WORD_RE, QTY_RE)):
-        match = pattern.search(text)
-        if not match:
-            continue
-        raw = next((g for g in match.groups() if g and g.isdigit()), None)
-        if raw is None:
-            continue
-        qty = int(raw)
-        if not 0 < qty <= 9999:
-            qty = None
-            continue
-        text = text[:match.start()] + " " + text[match.end():]
-        break
-    if qty is not None:
-        text = re.sub(r"(?i)\b(?:шт\.?|штук[а-яё]*|ед\.?|единиц[а-яё]*)\b", " ", text)
-        text = re.sub(r"[(\[]\s*[)\]]", " ", text)
-    return re.sub(r"\s+", " ", text).strip(), qty
-
-
-def clean_trade_item(line):
-    """Строка сообщения -> (название вещи, количество или None)."""
-    text = CHANNEL_RE.sub(" ", str(line or ""))
-    text = MONEY_AFTER.sub(" ", text)
-    text = MONEY_BEFORE.sub(" ", text)
-    text = re.sub(r"(?i)\b(?:за|по|на\s+сумму|стоимостью|ценой)\s*[:\-—]?\s*"
-                  r"\d[\d\s.,]*", " ", text)
-    text = TRADE_VERBS.sub(" ", text, count=1)
-    text, qty = split_item_quantity(text)
-    text = re.sub(r"(?i)\b(?:на|в|с|со)\s+маркетплейс[а-яё]*\b", " ", text)
-    text = re.sub(r"(?i)\b(?:на|в|с)\s+маркет[а-яё]*\b", " ", text)
-    text = TRADE_FILLER.sub(" ", text)
-    text = re.sub(r"[(\[]\s*[)\]]", " ", text)
-    text = re.sub(r"\s+", " ", text)
-    text = text.strip(" \t.,;:!?—–-|/«»\"'„“”")
-    while (len(text) > 1 and text[0] in "([" and
-           text[-1] == (")" if text[0] == "(" else "]") and
-           text.count(text[0]) == text.count(text[-1])):
-        text = text[1:-1].strip(" \t.,;:!?—–-|/«»\"'„“”")
-    return re.sub(r"\s+", " ", text)[:80], qty
-
-
-def chat_amount(text):
-    """Сумма именно рядом со значком валюты; иначе числа вроде года склеятся."""
-    found = []
-    for pattern in (MONEY_AFTER, MONEY_BEFORE):
-        for match in pattern.finditer(text or ""):
-            value = int(re.sub(r"\D", "", match.group(2)))
-            found.append((value, match.group(1)))
-    values = {value for value, _ in found}
-    if len(values) != 1:
-        return None, ""
-    value = values.pop()
-    signs = {sign for _, sign in found if sign}
-    if len(signs) > 1:
-        return None, ""
-    return (value, signs.pop()) if signs else (value, "")
-
-
-def parse_negative_delta(text):
-    """Сумма красной дельты вида «-$1 500» из OCR полоски под балансом."""
-    best = None
-    for line in (text or "").splitlines():
-        for match in MONEY_AFTER.finditer(line):
-            if match.group(1) not in ("-", "−"):
-                continue
-            value = int(re.sub(r"\D", "", match.group(2)))
-            if value and (best is None or value > best):
-                best = value
-    return best
-
-
-def parse_money_event(text):
-    """Строка игры -> операция. Ники игроков и болтовню в чате не трогает."""
-    raw = re.sub(r"\s+", " ", text or "").strip()
-    if len(raw) < 6 or len(raw) > 120:
-        return None
-    line = re.sub(r"^\s*\[?\d{1,2}:\d{2}(?::\d{2})?\]?\s*", "", raw)
-    lower = line.lower()
-    prefix = re.match(r"^([^:]{2,24}):\s", line)
-    if prefix:
-        word = prefix.group(1).lower()
-        if (not any(cue in word for cue in CHAT_INCOME + CHAT_EXPENSE)
-                and word not in CHAT_SYSTEM):
-            return None                      # «Вася: купил за $500» — это игрок
-    amount, sign = chat_amount(line)
-    if not amount:
-        return None
-    if sign == "-":
-        kind = "out"
-    elif sign == "+":
-        kind = "in"
-    else:
-        income = any(cue in lower for cue in CHAT_INCOME)
-        expense = any(cue in lower for cue in CHAT_EXPENSE)
-        if income == expense:
-            return None                      # непонятно, перевод туда или оттуда
-        kind = "in" if income else "out"
-    category = next((cat for cue, cat in CHAT_CATEGORY if cue in lower), "Другое")
-    base, qty = clean_trade_item(line)
-    if (len(base) >= 2 and (TRADE_VERBS.search(line) or "маркет" in lower)):
-        item = f"{base} ×{qty}" if qty else base
-    else:
-        item = line.strip(" .,-—")[:80]
-    return {"kind": kind, "amount": amount, "category": category, "item": item}
-
-
-def _trade_cue(text):
-    low = (text or "").lower()
-    return ("маркет" in low or TRADE_VERBS.search(text or "") is not None
-            or any(cue in low for cue in CHAT_INCOME + CHAT_EXPENSE))
-
-
-def parse_chat_lines(lines):
-    """Строки OCR -> события. Склеивает сообщение, если OCR разбил его на две строки."""
-    rows = sorted((r for r in (lines or []) if isinstance(r, dict)),
-                  key=lambda r: (int(r.get("y", 0)), int(r.get("x", 0))))
-    events, pending = [], None
-    for row in rows:
-        text = str(row.get("text", "")).strip()
-        if not text:
-            continue
-        y, h = int(row.get("y", 0)), max(1, int(row.get("h", 10)))
-        close = (pending is not None
-                 and y - pending[1] <= max(h * 3, pending[2] * 3))
-        event = parse_money_event(text)
-        if event is None and close:
-            event = parse_money_event(pending[0] + " " + text)
-        if event:
-            events.append(event)
-            pending = None
-            continue
-        if pending is not None and not close:
-            pending = None
-        amount, _sign = chat_amount(text)
-        if amount is None and _trade_cue(text):
-            if pending is not None:
-                pending = (pending[0] + " " + text, y + h, max(h, pending[2]))
-            else:
-                pending = (text, y + h, h)
-        elif pending is not None and amount is not None:
-            pending = None
-    return events
-
-
-def chat_strip():
-    """Верхний левый угол: там у Majestic чат и уведомления."""
-    width = USER32.GetSystemMetrics(0)
-    height = USER32.GetSystemMetrics(1)
-    return (0, 0, max(320, int(width * 0.46)), max(200, int(height * 0.38)))
-
-
-# --- событийный трекер денег: цветовой триггер, уведомления ---------------
-
-def money_strip_region():
-    """Полоска изменения баланса под HUD: x 0.08..0.18, y 0.88..0.96."""
-    width = USER32.GetSystemMetrics(0)
-    height = USER32.GetSystemMetrics(1)
-    x = int(width * 0.08)
-    y = int(height * 0.88)
-    w = max(1, int(width * 0.10))
-    h = max(1, int(height * 0.08))
-    return (x, y, w, h)
-
-
-def event_chat_region():
-    width = USER32.GetSystemMetrics(0)
-    height = USER32.GetSystemMetrics(1)
-    return (int(width * 0.01), int(height * 0.02),
-            max(1, int(width * 0.31)), max(1, int(height * 0.34)))
-
-
-def event_notify_region():
-    width = USER32.GetSystemMetrics(0)
-    height = USER32.GetSystemMetrics(1)
-    return (int(width * 0.28), int(height * 0.82),
-            max(1, int(width * 0.44)), max(1, int(height * 0.13)))
-
-
-def money_trigger_from_bgra(bgra, width, height):
-    """Есть ли яркие зелёные/красные пиксели изменения суммы. -> 'in'/'out'/None."""
-    _load_numpy()
-    green = red = 0
-    used_numpy = False
-    if np is not None:
-        try:
-            arr = np.frombuffer(bgra, dtype=np.uint8).reshape(height, width, 4)
-            g8 = arr[..., 1]
-            r8 = arr[..., 2]
-            g = g8.astype(np.int16)
-            r = r8.astype(np.int16)
-            green = int(np.count_nonzero((g8 > 160) & (g > r + 40)))
-            red = int(np.count_nonzero((r8 > 170) & (r > g + 50)))
-            used_numpy = True
-        except Exception:
-            green = red = 0
-    if not used_numpy:
-        data = bytes(bgra)
-        for i in range(0, len(data) - 3, 4):
-            g, r = data[i + 1], data[i + 2]
-            if g > 160 and g > r + 40:
-                green += 1
-            elif r > 170 and r > g + 50:
-                red += 1
-            if green >= 6 or red >= 6:
-                break
-    if green >= 6 or red >= 6:
-        return "in" if green >= red else "out"
-    return None
-
-
-_NOTIFY_RULES = (
-    (("продажи на торговой",), "Маркетплейс (Продажа)"),
-    (("успешно купили предмет", "торговой площадке"), "Маркетплейс"),
-    (("зарплат", "payday", "пособи", "преми"), "Зарплата / PayDay"),
-    (("перевели", "перевел вам", "пополнили банковский",
-      "сняли с банковского"), "Переводы / Банк"),
-    (("налог", "оплата дома", "оплата квартиры", "оплата бизнеса"),
-     "Недвижимость и налоги"),
-    (("заправили", "ремонт", "штраф", "парковк", "штрафстоян", "тюнинг",
-      "аренда транспорта"), "Авто и штрафы"),
-    (("контракт", "заказ выполнен", "рыб", "руд", "урожа", "угон",
-      "закладк", "ограблен"), "Работа и контракты"),
-    (("казино", "выиграли", "фишк", "ставка", "рулетк"), "Казино"),
-    (("успешно купили", "лечени", "одежд", "транспорт", "продали транспорт"),
-     "Покупки и имущество"),
-)
-
-
-def classify_notification(text):
-    """Текст уведомления/чата -> категория операции или None."""
-    low = re.sub(r"\s+", " ", str(text or "").lower().replace("ё", "е"))
-    if not low.strip():
-        return None
-    for cues, category in _NOTIFY_RULES:
-        if category == "Маркетплейс (Продажа)":
-            if ("лот" in low and ("продан" in low or "продаж" in low)) \
-                    or "продажи на торговой" in low:
-                return category
-            continue
-        if any(cue in low for cue in cues):
-            return category
-    return None
-
-
-def event_item_from_text(category, text, fallback=""):
-    """Короткое описание из строки уведомления (название товара/события)."""
-    rows = [re.sub(r"\s+", " ", line).strip()
-            for line in str(text or "").splitlines()]
-    rows = [line for line in rows if line]
-    if rows:
-        line = rows[0]
-        if "маркетплейс" in category.lower():
-            for row in rows:
-                rl = row.lower()
-                if any(cue in rl for cue in ("куп", "лот", "продан", "площад")):
-                    line = row
-                    break
-        elif "зарплата" in category.lower():
-            for row in rows:
-                if any(cue in row.lower() for cue in
-                       ("зарплат", "payday", "пособ", "преми")):
-                    line = row
-                    break
-        line = line.strip(" .,-—")[:80]
-        if line:
-            return line
-    return fallback or category
-
-
-def classify_without_notification(kind, account, amount, tablet_open=False):
-    """Категория и описание без уведомления (редукс). -> (category, item)."""
-    amount = int(amount or 0)
-    label = "Наличные" if account == "cash" else "Банк"
-    if (not tablet_open and kind == "out" and account == "bank"
-            and 100 <= amount <= 3000 and amount % 50 == 0):
-        return "Авто и штрафы", "Штраф / Оплата по карте"
-    if kind == "in":
-        return "Другое", f"Доход ({label})"
-    return "Другое", f"Расход ({label})"
-
-
-# --- импорт «Истории покупок» с планшета ------------------------------------
-
-CURRENCY_PRICE = re.compile(
-    r"([+\-−]?)\s*(?:[$₽€]\s*(\d[\d \u00a0.,]*)|(\d[\d \u00a0.,]*)\s*(?:[$₽€]|руб))",
-    re.I)
-GROUPED_PRICE = re.compile(r"\b\d{1,3}(?:[ \u00a0]\d{3})+\b")
-PURCHASE_HEADERS = ("история", "покупк", "продаж", "итого", "маркетплейс",
-                    "сортиров", "фильтр", "страниц", "назад", "поиск",
-                    "категори", "дата", "цена", "товар", "продавец")
-
-
-def purchase_price(text):
-    """Сумма покупки и строка без неё. Иначе (None, исходный текст)."""
-    match = CURRENCY_PRICE.search(text)
-    token = None
-    if match:
-        token = match.group(2) or match.group(3)
-    else:
-        match = GROUPED_PRICE.search(text)
-        if match:
-            token = match.group(0)
-    if not token:
-        return None, text
-    digits = re.sub(r"\D", "", token)
-    if not digits or len(digits) > 12:
-        return None, text
-    return int(digits), text[:match.start()] + " " + text[match.end():]
-
-
-def _ocr_rows(lines):
-    """Склеивает слова одной экранной строки, даже если OCR отдал их порознь."""
-    rows = []
-    for line in sorted(lines or [], key=lambda r: (r.get("y", 0), r.get("x", 0))):
-        y = int(line.get("y", 0))
-        if rows and abs(y - rows[-1]["y"]) <= max(8, int(line.get("h", 10))):
-            rows[-1]["parts"].append(line)
-        else:
-            rows.append({"y": y, "parts": [line]})
-    result = []
-    for row in rows:
-        row["parts"].sort(key=lambda r: int(r.get("x", 0)))
-        text = " ".join(str(p.get("text", "")).strip() for p in row["parts"])
-        result.append(re.sub(r"\s+", " ", text).strip())
-    return result
-
-
-def _clean_item(text, fallback=None):
-    text = re.sub(r"\b\d{1,2}[./]\d{1,2}[./]\d{2,4}\b", " ", text)
-    text = re.sub(r"\b\d{1,2}:\d{2}\b", " ", text)
-    text = re.sub(r"^[\s.,|•—–\-]+|[\s.,|•—–\-]+$", "", text)
-    text = re.sub(r"\s+", " ", text)
-    if len(text) < 2 and fallback:
-        text = fallback
-    if len(text) < 2 or re.fullmatch(r"[\d\s.,:/\\\-]+", text):
-        return None
-    return text[:80]
-
-
-def _row_date(text):
-    low = text.lower()
-    today = datetime.now().date()
-    if "сегодня" in low:
-        return today.isoformat()
-    if "вчера" in low:
-        return (today - timedelta(days=1)).isoformat()
-    match = re.search(r"\b(\d{1,2})[./](\d{1,2})[./](\d{2,4})\b", text)
-    if not match:
-        return None
-    day, month, year = (int(value) for value in match.groups())
-    if year < 100:
-        year += 2000
-    try:
-        return datetime(year, month, day).date().isoformat()
-    except ValueError:
-        return None
-
-
-PRICE_STANDALONE = re.compile(
-    r"^\s*(?:[$₽€]|[S](?=\d))\s*"
-    r"(\d{1,3}(?:[ \u00a0]\d{3})+|\d+)\s*$")
-
-
-def _standalone_price(text):
-    match = PRICE_STANDALONE.match(text or "")
-    if not match:
-        return None
-    digits = re.sub(r"\D", "", match.group(1))
-    return int(digits) if digits and len(digits) <= 12 else None
-
-
-def _join_parts(parts):
-    parts.sort(key=lambda item: (item[0], item[1]))
-    return re.sub(r"\s+", " ", " ".join(text for _, _, text in parts)).strip()
-
-
-def _grid_purchases(lines):
-    """Сетка карточек «История сделок» -> покупки или None, если это старый список."""
-    lines = [line for line in (lines or []) if isinstance(line, dict)]
-
-    def box(line):
-        return (int(line.get("x", 0)), int(line.get("y", 0)),
-                max(1, int(line.get("w", 0))), max(1, int(line.get("h", 10))))
-
-    prices, dates = [], []
-    for line in lines:
-        text = str(line.get("text", "")).strip()
-        amount = _standalone_price(text)
-        if amount is not None:
-            prices.append((line, amount))
-        found = _row_date(text)
-        if found:
-            dates.append((line, found))
-    if not prices or not dates:
-        return None
-
-    # Цена и дата стоят на одной высоте; дата — справа от цены.
-    pairs = []
-    for line, amount in prices:
-        px, py, _pw, ph = box(line)
-        best = None
-        for date_line, date_iso in dates:
-            dx, dy, _dw, _dh = box(date_line)
-            if dx <= px or abs(dy - py) > max(4, int(ph * 1.6)):
-                continue
-            if best is None or dx - px < best[0]:
-                best = (dx - px, date_line, date_iso)
-        if best:
-            pairs.append((line, amount, best[1], best[2], best[0], ph))
-    if not pairs:
-        return None
-
-    offsets = sorted(pair[4] for pair in pairs)
-    median = offsets[len(offsets) // 2]
-    line_h = max(pair[5] for pair in pairs)
-    tolerance = max(6 * line_h, int(median * 0.25))
-    paired = [pair for pair in pairs if abs(pair[4] - median) <= tolerance]
-    if not paired:
-        return None
-
-    rows = []
-    paired.sort(key=lambda pair: (box(pair[0])[1], box(pair[0])[0]))
-    for price_line, amount, date_line, date_iso, _offset, ph in paired:
-        px, py, _pw, _ph = box(price_line)
-        dx, _dy, dw, _dh = box(date_line)
-        left = px - 3 * ph
-        right = dx + dw + 3 * ph
-        title, subtitle, badge = [], [], []
-        for line in lines:
-            if line is price_line or line is date_line:
-                continue
-            lx, ly, _lw, _lh = box(line)
-            if lx < left or lx > right:
-                continue
-            diff = py - ly
-            if diff <= max(1, int(ph * 0.6)) or diff > int(ph * 8.5):
-                continue
-            text = str(line.get("text", "")).strip()
-            if not text:
-                continue
-            part = (ly, lx, text)
-            if diff <= int(ph * 2.6):
-                subtitle.append(part)
-            elif diff <= int(ph * 5.2):
-                title.append(part)
-            else:
-                badge.append(part)
-        item = _clean_item(_join_parts(title))
-        if not item:
-            continue
-        sub_raw, mark_raw = _join_parts(subtitle), _join_parts(badge)
-        sub, mark = sub_raw.lower(), mark_raw.lower()
-        if any(cue in sub for cue in ("покупат", "покупател", "владел")):
-            continue
-        if any(cue in mark for cue in ("продаж", "аренд", "взят", "сдан")):
-            continue
-        if "покуп" not in mark and not sub:
-            continue
-        item, qty = split_item_quantity(item)
-        if qty is None:
-            for extra in (sub_raw, mark_raw):
-                _, qty = split_item_quantity(extra)
-                if qty is not None:
-                    break
-        if qty is not None:
-            item = f"{item} ×{qty}"
-        rows.append({"item": item, "amount": amount, "date": date_iso})
-    return rows
-
-
-def _parse_purchase_list(lines):
-    """Строки экрана -> [{'item': 'Куртка', 'amount': 45000}, ...]."""
-    rows = []
-    pending = None
-    pending_date = None
-    for text in _ocr_rows(lines):
-        if len(text) < 2:
-            continue
-        amount, leftover = purchase_price(text)
-        found_date = _row_date(text)
-        if amount is None:
-            if found_date:
-                pending_date = found_date
-                pending = None
-                continue
-            low = text.lower()
-            if (any(word in low for word in PURCHASE_HEADERS)
-                    or re.fullmatch(r"[\d\s.,:/\\\-]+", text)):
-                pending = None
-                continue
-            pending = text if len(text) <= 80 else None
-            continue
-        item = _clean_item(leftover, pending)
-        pending = None
-        row_date = found_date or pending_date
-        if item and amount >= 10:
-            item, qty = split_item_quantity(item)
-            if len(item) < 2:
-                continue
-            if qty is not None:
-                item = f"{item} ×{qty}"
-            row = {"item": item, "amount": amount}
-            if row_date:
-                row["date"] = row_date
-            rows.append(row)
-    return rows
-
-
-def parse_purchase_lines(lines):
-    """Строки экрана -> [{'item': 'Куртка', 'amount': 45000}, ...]."""
-    grid = _grid_purchases(lines)
-    return grid if grid is not None else _parse_purchase_list(lines)
-
-
-# --- умное распознавание покупок: карточка лота, количество, нечёткий поиск ---
-
-def normalize_item_name(text):
-    """Нормализация названия для нечёткого сравнения (регистр, ё, знаки)."""
-    text = str(text or "").lower().replace("ё", "е")
-    text = re.sub(r"\s*[×*]\s*\d{1,4}\s*$", "", text)
-    text = re.sub(r"[^0-9a-zа-я]+", " ", text)
-    return re.sub(r"\s+", " ", text).strip()
-
-
-def item_quantity(item):
-    """Количество из «Жерех ×2»; без метки — 1."""
-    match = re.search(r"(?:×|\*|\b[xх])\s*(\d{1,4})\s*$", str(item or ""))
-    return max(1, int(match.group(1))) if match else 1
-
-
-def display_with_quantity(name, original):
-    qty = item_quantity(original)
-    return f"{name} ×{qty}" if qty > 1 else name
-
-
-def market_category_op_label(category):
-    category = str(category or "")
-    if category == CLOTHES_CATEGORY:
-        return CLOTHES_CATEGORY
-    if category in MARKET_CATEGORY_OP_LABEL:
-        return MARKET_CATEGORY_OP_LABEL[category]
-    if category in MARKET_OP_CATEGORIES:
-        return category
-    return "Маркетплейс"
-
-
-def fuzzy_item_match(name, table, cutoff=0.75):
-    """Нечёткий поиск по [(название, категория, средняя цена)] -> dict или None."""
-    key = normalize_item_name(name)
-    if not key or not table:
-        return None
-    lookup = {}
-    for display, category, avg in table:
-        norm = normalize_item_name(display)
-        if not norm:
-            continue
-        if norm == key:
-            return {"name": display, "category": category, "avg": int(avg or 0),
-                    "score": 1.0}
-        lookup.setdefault(norm, (display, category, avg))
-    matches = difflib.get_close_matches(key, list(lookup.keys()), n=1,
-                                        cutoff=float(cutoff))
-    if not matches:
-        return None
-    display, category, avg = lookup[matches[0]]
-    score = difflib.SequenceMatcher(None, key, matches[0]).ratio()
-    return {"name": display, "category": category, "avg": int(avg or 0),
-            "score": score}
-
-
-def resolve_purchase(text, table, wiki=None, cutoff=0.75):
-    """Название с OCR -> точная категория и средняя цена (или Маркетплейс)."""
-    clean = market_item_key(text)
-    hit = fuzzy_item_match(clean, table, cutoff=cutoff)
-    if hit:
-        return {"name": hit["name"], "category": market_category_op_label(hit["category"]),
-                "avg": hit["avg"], "score": hit["score"], "item": hit["name"]}
-    if wiki:
-        wiki_table = []
-        for key, value in (wiki or {}).items():
-            if isinstance(value, (tuple, list)) and len(value) >= 2:
-                url, cat = str(value[0] or "").lower(), value[1]
-            else:
-                url, cat = str(value or "").lower(), None
-            if not cat:
-                if "/vehicles/" in url:
-                    cat = "vehicles"
-                elif "/inventory/" in url:
-                    cat = "items"
-                else:
-                    continue
-            wiki_table.append((key, cat, 0))
-        hit = fuzzy_item_match(clean, wiki_table, cutoff=cutoff)
-        if hit:
-            return {"name": hit["name"],
-                    "category": market_category_op_label(hit["category"]),
-                    "avg": 0, "score": hit["score"], "item": hit["name"]}
-    fallback = str(text or "").strip()
-    return {"name": fallback, "category": "Маркетплейс", "avg": 0,
-            "score": 0.0, "item": fallback}
-
-
-LOT_LABELS = ("купить", "цена", "стоимость", "итого", "итог", "всего", "сумма",
-              "к оплате", "к списанию", "количество", "кол-во", "колво", "шт",
-              "маркетплейс", "лот", "назад", "торг", "описание", "продавец",
-              "владелец", "подробнее", "скидка", "баланс", "наличные", "банк")
-LOT_MONEY_RE = re.compile(
-    r"([$₽€])\s*(\d{1,3}(?:[ \u00a0.,]\d{3})*|\d+)"
-    r"|(\d{1,3}(?:[ \u00a0.,]\d{3})*|\d+)\s*([$₽€])")
-
-
-def _money_amounts(text):
-    """Суммы с валютой в строке (порядок сохранён)."""
-    text = str(text or "")
-    result = []
-    for match in LOT_MONEY_RE.finditer(text):
-        token = match.group(2) or match.group(3) or ""
-        digits = re.sub(r"\D", "", token)
-        if digits and 1 <= len(digits) <= 12:
-            result.append(int(digits))
-    if not result:
-        amount = _standalone_price(text)
-        if amount is not None:
-            result.append(amount)
-    return result
-
-
-def text_quantity(text):
-    """«x10», «10 шт», «Количество: 3» -> число; иначе None."""
-    text = str(text or "")
-    match = QTY_WORD_RE.search(text)
-    if match:
-        value = int(match.group(1))
-        if 1 <= value <= 9999:
-            return value
-    if CAR_X_MODEL.search(text):
-        return None
-    match = QTY_RE.search(text)
-    if match:
-        token = match.group("pnum") or match.group("num") or ""
-        if token.isdigit() and 1 <= int(token) <= 9999:
-            return int(token)
-    return None
-
-
-# Окно «Покупка товара» (WIWANG): относительные зоны экрана 16:9.
-# 1920x1080: окно x 650..1270, y 245..735; кнопки x 680..1240, y 645..705.
-PURCHASE_MODAL_REL = (650 / 1920.0, 245 / 1080.0, 620 / 1920.0, 490 / 1080.0)
-PURCHASE_BTN_REL = (680 / 1920.0, 645 / 1080.0, 560 / 1920.0, 60 / 1080.0)
-PURCHASE_BUTTONS_REL = PURCHASE_BTN_REL
-PURCHASE_BALANCE_REL = (0.80, 0.015, 0.08, 0.05)  # баланс в правом верхнем углу
-MENU_STRIP_REL = (0.0, 0.12, 0.22, 0.68)          # левое меню планшета
-
-
-def _virtual_screen_geometry(sw, sh):
-    """На шире 16:9 центрирует зоны в полосе 16:9 (планшет на UltraWide)."""
-    if sw * 9 > sh * 16:
-        virtual_w = max(1, int(sh * 16 / 9))
-        return (sw - virtual_w) // 2, virtual_w, sh
-    return 0, sw, sh
-
-
-def relative_region(rel, screen_w=None, screen_h=None):
-    """Относительный прямоугольник (x, y, w, h) -> пиксели основного экрана."""
-    try:
-        sw = int(screen_w) if screen_w else int(USER32.GetSystemMetrics(0))
-        sh = int(screen_h) if screen_h else int(USER32.GetSystemMetrics(1))
-    except Exception:
-        sw, sh = 1920, 1080
-    if sw <= 0 or sh <= 0:
-        sw, sh = 1920, 1080
-    offset_x, virtual_w, _ = _virtual_screen_geometry(sw, sh)
-    rx, ry, rw, rh = rel
-    x = offset_x + int(round(rx * virtual_w))
-    y = int(round(ry * sh))
-    w = max(1, int(round(rw * virtual_w)))
-    h = max(1, int(round(rh * sh)))
-    return (x, y, w, h)
-
-
-def default_purchase_card_region():
-    return relative_region(PURCHASE_MODAL_REL)
-
-
-def default_purchase_buttons_region():
-    return relative_region(PURCHASE_BTN_REL)
-
-
-def purchase_balance_region():
-    return relative_region(PURCHASE_BALANCE_REL)
-
-
-def _auto_norm_text(text):
-    return re.sub(r"\s+", " ", str(text or "").replace("ё", "е")
-                  .replace("Ё", "Е").lower()).strip()
-
-
-def _auto_box_rect(item):
-    try:
-        x = int(round(float(item.get("x", 0) or 0)))
-        y = int(round(float(item.get("y", 0) or 0)))
-        w = int(round(float(item.get("w", 0) or 0)))
-        h = int(round(float(item.get("h", 0) or 0)))
-    except (TypeError, ValueError, AttributeError):
-        return None
-    return (x, y, w, h) if w > 1 and h > 1 else None
-
-
-def _auto_union(rects):
-    rects = [r for r in rects if r]
-    if not rects:
-        return None
-    x1 = min(r[0] for r in rects)
-    y1 = min(r[1] for r in rects)
-    x2 = max(r[0] + r[2] for r in rects)
-    y2 = max(r[1] + r[3] for r in rects)
-    return (x1, y1, max(1, x2 - x1), max(1, y2 - y1))
-
-
-def _auto_clip(rect, sw, sh):
-    x, y, w, h = (int(v) for v in rect)
-    x1 = max(0, min(sw - 1, x))
-    y1 = max(0, min(sh - 1, y))
-    x2 = max(x1 + 1, min(sw, x + w))
-    y2 = max(y1 + 1, min(sh, y + h))
-    return (x1, y1, x2 - x1, y2 - y1)
-
-
-def _auto_find_title(entries, sw):
-    direct = [rect for rect, text in entries
-              if "покупка товара" in text or "название товара" in text]
-    if direct:
-        return _auto_union(direct)
-    heads = [(rect, text) for rect, text in entries
-             if "покупка" in text and "товар" not in text]
-    tails = [(rect, text) for rect, text in entries
-             if "товар" in text and "покупка" not in text]
-    best = None
-    for hr, _ht in heads:
-        hcy = hr[1] + hr[3] / 2.0
-        for tr, _tt in tails:
-            tcy = tr[1] + tr[3] / 2.0
-            if abs(hcy - tcy) > max(hr[3], tr[3]) * 1.5:
-                continue
-            gap = max(tr[0] - (hr[0] + hr[2]), hr[0] - (tr[0] + tr[2]), 0)
-            if gap > max(80, int(sw * 0.08)):
-                continue
-            if best is None or gap < best[0]:
-                best = (gap, hr, tr)
-    if best is not None:
-        return _auto_union([best[1], best[2]])
-    return None
-
-
-def _auto_payment_rects(entries, sw):
-    rects = []
-    used = set()
-    for idx, (rect, text) in enumerate(entries):
-        if "оплат" in text and ("налич" in text or "карт" in text):
-            rects.append(rect)
-            used.add(idx)
-    for idx, (rect, text) in enumerate(entries):
-        if idx in used or "оплат" not in text:
-            continue
-        if "налич" in text or "карт" in text:
-            continue
-        best = None
-        for other_idx, (other_rect, other_text) in enumerate(entries):
-            if other_idx in used or other_idx == idx:
-                continue
-            if "налич" not in other_text and "карт" not in other_text:
-                continue
-            if abs((rect[1] + rect[3] / 2.0)
-                   - (other_rect[1] + other_rect[3] / 2.0)) > max(
-                       rect[3], other_rect[3]) * 1.5:
-                continue
-            gap = max(other_rect[0] - (rect[0] + rect[2]),
-                      rect[0] - (other_rect[0] + other_rect[2]), 0)
-            if best is None or gap < best[0]:
-                best = (gap, other_idx)
-        if best is not None and best[0] <= max(120, int(sw * 0.12)):
-            rects.append(_auto_union([rect, entries[best[1]][0]]))
-            used.add(idx)
-            used.add(best[1])
-    return rects
-
-
-def _auto_has_money_bill(text):
-    return bool(re.search(r"\$\s*\d|\d[\d \u00a0]*\$", text))
-
-
-def calculate_auto_zones(lines, screen_w, screen_h):
-    """OCR-боксы полного экрана -> точные прямоугольники зон захвата."""
-    sw, sh = max(1, int(screen_w)), max(1, int(screen_h))
-    offset_x, virtual_w, _ = _virtual_screen_geometry(sw, sh)
-    entries = []
-    for item in lines or []:
-        if not isinstance(item, dict):
-            continue
-        rect = _auto_box_rect(item)
-        text = _auto_norm_text(item.get("text", ""))
-        if rect and text:
-            entries.append((rect, text))
-
-    title = _auto_find_title(entries, sw)
-    payment_rects = _auto_payment_rects(entries, sw)
-    buttons_region = None
-    if payment_rects:
-        buttons_region = _auto_clip(_auto_union(payment_rects), sw, sh)
-
-    # Нашли окно покупки («Покупка ...» / «Оплатить ...») — ставим точные
-    # фиксированные зоны окна и кнопок для 1920x1080 (масштабируются по экрану).
-    # Регистр не важен: текст уже приведён к нижнему через _auto_norm_text.
-    found_modal = any(
-        any(word in text for word in (
-            "покупка", "товара", "название",
-            "оплатить", "наличными", "картой"))
-        for _rect, text in entries)
-    card_region = None
-    if found_modal:
-        card_region = relative_region(PURCHASE_MODAL_REL, sw, sh)
-        buttons_region = relative_region(PURCHASE_BTN_REL, sw, sh)
-    elif title and payment_rects:
-        buttons = _auto_union(payment_rects)
-        top = title[1]
-        bottom = buttons[1] + buttons[3]
-        if bottom > top:
-            cx = title[0] + title[2] / 2.0
-            span_rects = [title, buttons]
-            for rect, _text in entries:
-                rcx = rect[0] + rect[2] / 2.0
-                rcy = rect[1] + rect[3] / 2.0
-                if top <= rcy <= bottom and abs(rcx - cx) <= virtual_w * 0.30:
-                    span_rects.append(rect)
-            span = _auto_union(span_rects)
-            pad_x = max(10, int(virtual_w * 0.03))
-            card_region = _auto_clip(
-                (span[0] - pad_x, top, span[2] + pad_x * 2, bottom - top),
-                sw, sh)
-    elif title:
-        # Кнопки оплаты не распознались — строим окно покупки и кнопки
-        # по относительным пропорциям блока «Покупка товара» / «Название товара».
-        rx, ry, rw, rh = PURCHASE_MODAL_REL
-        bx, by, bw, bh = PURCHASE_BTN_REL
-        modal_w = max(int(round(virtual_w * rw)), int(title[2] * 2.2))
-        modal_h = max(int(round(sh * rh)), int(modal_w))
-        cx = title[0] + title[2] / 2.0
-        modal_rect = _auto_clip((
-            int(round(cx - modal_w / 2.0)),
-            int(round(title[1] - modal_h * 0.05)),
-            modal_w, modal_h), sw, sh)
-        card_region = modal_rect
-        if not buttons_region:
-            buttons_region = _auto_clip((
-                modal_rect[0] + int(round(modal_rect[2] * (bx - rx) / rw)),
-                modal_rect[1] + int(round(modal_rect[3] * (by - ry) / rh)),
-                max(1, int(round(modal_rect[2] * bw / rw))),
-                max(1, int(round(modal_rect[3] * bh / rh)))), sw, sh)
-
-    right_limit = offset_x + virtual_w * 0.60
-    top_limit = sh * 0.25
-    balance_rects = []
-    for rect, text in entries:
-        if not _auto_has_money_bill(text):
-            continue
-        cx = rect[0] + rect[2] / 2.0
-        cy = rect[1] + rect[3] / 2.0
-        if cx < right_limit or cy > top_limit:
-            continue
-        if card_region and rects_overlap(rect, card_region):
-            continue
-        if any(rects_overlap(rect, btn) for btn in payment_rects):
-            continue
-        if title and rects_overlap(rect, title):
-            continue
-        balance_rects.append(rect)
-    balance_region = None
-    if balance_rects:
-        union = _auto_union(balance_rects)
-        pad = max(6, int(sh * 0.01))
-        balance_region = _auto_clip(
-            (union[0] - pad, union[1] - pad, union[2] + pad * 2,
-             union[3] + pad * 2), sw, sh)
-
-    return {
-        "lot_card": card_region,
-        "lot_zone": buttons_region,
-        "lot_balance": balance_region,
-        "found_title": title is not None or found_modal,
-        "found_buttons": bool(buttons_region),
-        "found_balance": bool(balance_rects),
-    }
-
-
-def _ocr_line_dicts(source):
-    """Текст или строки OCR -> отсортированные строки с x/y/text."""
-    rows = []
-    if isinstance(source, str):
-        for idx, raw in enumerate(str(source).replace("\r", "").split("\n")):
-            text = re.sub(r"\s+", " ", raw.strip())
-            if text:
-                rows.append({"text": text, "x": 0, "y": idx * 20,
-                             "w": 0, "h": 0})
-        return rows
-    if not isinstance(source, (list, tuple)):
-        return rows
-    for idx, item in enumerate(source):
-        if isinstance(item, dict):
-            text = re.sub(r"\s+", " ", str(item.get("text", "")).strip())
-            if not text:
-                continue
-            try:
-                x = int(float(item.get("x", 0) or 0))
-                y = int(float(item.get("y", 0) or 0))
-                w = int(float(item.get("w", 0) or 0))
-                h = int(float(item.get("h", 0) or 0))
-            except (TypeError, ValueError):
-                x = y = w = h = 0
-            rows.append({"text": text, "x": x, "y": y, "w": w, "h": h})
-        elif isinstance(item, str):
-            text = re.sub(r"\s+", " ", item.strip())
-            if text:
-                rows.append({"text": text, "x": 0, "y": idx * 20,
-                             "w": 0, "h": 0})
-    rows.sort(key=lambda r: (int(r.get("y", 0)), int(r.get("x", 0))))
-    return rows
-
-
-def _currency_amounts(text):
-    """Только суммы со знаком валюты: «$1», «1 $», «2 827 $»."""
-    result = []
-    for match in LOT_MONEY_RE.finditer(str(text or "")):
-        token = match.group(2) or match.group(3) or ""
-        digits = re.sub(r"\D", "", token)
-        if digits and 1 <= len(digits) <= 12:
-            result.append(int(digits))
-    return result
-
-
-def _is_purchase_modal(lines):
-    joined = " ".join(str(item.get("text", "")).lower() for item in lines)
-    return ("покупка товара" in joined or "название товара" in joined
-            or ("количеств" in joined and "стоимост" in joined))
-
-
-def _clean_ocr_name(text):
-    text = str(text or "").strip()
-    text = re.split(r"(?i)\bпродавец\b|\bсостояние\b|\bдоступно\b|"
-                    r"\bцена\s+за\b|\bколичество\b|\bстоимость\b|"
-                    r"\bоплатить\b", text, maxsplit=1)[0]
-    text = re.sub(r"[^\w\s\-().,&+/']", " ", text, flags=re.UNICODE)
-    text = re.sub(r"\s+", " ", text).strip(" :;.-_|")
-    text = text.strip("\"'«»")
-    # строка только из мусорных знаков или цифр — не название
-    if not re.search(r"[A-Za-zА-Яа-яЁё]", text):
-        return ""
-    return text[:120]
-
-
-def parse_purchase_modal(source):
-    """Окно «Покупка товара» -> {name, quantity, total_price, unit_price, ...}."""
-    lines = _ocr_line_dicts(source)
-    if not lines or not _is_purchase_modal(lines):
-        return None
-    texts = [item["text"] for item in lines]
-    low_texts = [text.lower() for text in texts]
-
-    name = ""
-    seller = ""
-    name_idx = None
-    for idx, low in enumerate(low_texts):
-        if re.search(r"название\s+товара", low):
-            name_idx = idx
-            # значение может быть в той же строке после двоеточия
-            same = re.split(r"название\s+товара\s*:?", texts[idx],
-                            maxsplit=1, flags=re.I)
-            rest = same[1] if len(same) > 1 else ""
-            candidate = _clean_ocr_name(rest)
-            if candidate:
-                name = candidate
-            break
-    if name_idx is not None and not name:
-        for text in texts[name_idx + 1:]:
-            low = text.lower()
-            if re.search(r"\bпродавец\b", low):
-                break
-            if any(word in low for word in (
-                    "состояние", "доступно", "цена за", "количеств",
-                    "стоимост", "оплатить")):
-                break
-            candidate = _clean_ocr_name(text)
-            if candidate:
-                name = candidate
-                break
-    for text in texts:
-        if re.search(r"\bпродавец\b", text, flags=re.I):
-            parts = re.split(r"продавец\s*:?", text, maxsplit=1,
-                             flags=re.I)
-            seller = re.sub(r"\s+", " ", parts[1] if len(parts) > 1 else "")
-            seller = seller.strip(" :-")
-            break
-    if not name:
-        return None
-
-    # Верхняя строка: «Доступно кол-во» игнорируем, берём только «Цена за 1 шт».
-    unit = None
-    for idx, low in enumerate(low_texts):
-        if "цена за" in low and "шт" in low:
-            amounts = _currency_amounts(texts[idx])
-            if amounts:
-                unit = amounts[0]
-                # если цена оказалась на следующей строке (OCR разорвал строку)
-            elif idx + 1 < len(texts) and not re.search(
-                    r"количеств|стоимост|оплатить", low_texts[idx + 1]):
-                nxt = _currency_amounts(texts[idx + 1])
-                if nxt:
-                    unit = nxt[0]
-            break
-
-    # Нижняя строка таблицы: заголовки «Количество» / «Стоимость» и значения.
-    header_end = None
-    qty_header_seen = False
-    cost_header_seen = False
-    for idx, low in enumerate(low_texts):
-        if "доступно" in low:
-            continue
-        if "количеств" in low:
-            qty_header_seen = True
-            header_end = idx
-        if "стоимост" in low:
-            cost_header_seen = True
-            header_end = idx
-        if qty_header_seen and cost_header_seen:
-            break
-    start = (header_end + 1) if header_end is not None else 0
-    candidates = []
-    for text, low in zip(texts[start:], low_texts[start:]):
-        if "оплатить" in low:
-            # OCR мог склеить строку значений с кнопками «Оплатить ...».
-            prefix = re.split(r"оплатить", text, maxsplit=1,
-                              flags=re.I)[0].strip()
-            if prefix and re.search(r"\d", prefix):
-                candidates.append((prefix, prefix.lower()))
-            break
-        if any(stop in low for stop in ("назад", "купить", "торг",
-                                        "описание")):
-            break
-        if "доступно" in low or ("цена за" in low and "шт" in low):
-            continue
-        if "количеств" in low and "стоимост" in low:
-            continue
-        if low in ("количество", "стоимость", "кол-во", "цена"):
-            continue
-        candidates.append((text, low))
-    if not candidates and header_end is None:
-        # запасной путь: строки ниже верхней информации о лоте
-        for text, low in zip(texts, low_texts):
-            if "оплатить" in low:
-                prefix = re.split(r"оплатить", text, maxsplit=1,
-                                  flags=re.I)[0].strip()
-                if prefix and re.search(r"\d", prefix):
-                    candidates.append((prefix, prefix.lower()))
-                break
-            if any(stop in low for stop in ("назад", "купить")):
-                break
-            if "доступно" in low or "состояние" in low or (
-                    "цена за" in low and "шт" in low):
-                continue
-            candidates.append((text, low))
-
-    qty = None
-    total = None
-    bare_totals = []
-    for text, low in candidates:
-        if qty is None:
-            match = re.search(
-                r"(\d[\d\s\u00a0]*)\s*(?:шт\.?|штук)", low)
-            if match:
-                digits = re.sub(r"\D", "", match.group(1))
-                if digits and 1 <= int(digits) <= 999999:
-                    qty = int(digits)
-        amounts = _currency_amounts(text)
-        if total is None and amounts:
-            total = amounts[0]
-        if not amounts and not re.search(r"шт", low):
-            bare = _standalone_price(text)
-            if bare is not None and bare > 0:
-                bare_totals.append(bare)
-    if total is None and bare_totals:
-        total = bare_totals[0]
-
-    if qty is None:
-        qty = 1
-    if total is None:
-        if unit is not None:
-            total = unit * qty
-        else:
-            return None
-    # Цена $1 / 1 $ — допустимая сумма; отбрасываем только 0 и пустоту.
-    if int(total) < 1:
-        return None
-    if unit is None:
-        unit = int(round(total / qty)) if qty > 0 else total
-    if int(unit) < 1:
-        unit = int(total)
-    payment = ""
-    joined_low = " ".join(low_texts)
-    if "оплатить наличными" in joined_low and "оплатить картой" not in joined_low:
-        payment = "Наличные"
-    elif "оплатить картой" in joined_low and "оплатить наличными" not in joined_low:
-        payment = "Банк"
-    return {"name": name, "quantity": int(qty), "total_price": int(total),
-            "unit_price": int(unit), "seller": seller, "payment": payment}
-
-
-MENU_CATEGORY_MAP = (
-    ("транспорт", "Транспорт"), ("недвижим", "Недвижимость"),
-    ("предмет", "Предметы"), ("аксессуар", "Одежда"),
-    ("одежд", "Одежда"), ("квартир", "Квартиры"), ("склад", "Склады и офисы"),
-    ("офис", "Склады и офисы"), ("дом", "Дома"),
-)
-
-
-def menu_category_label(text):
-    low = str(text or "").lower().replace("ё", "е")
-    for key, label in MENU_CATEGORY_MAP:
-        if key in low:
-            return label
-    return None
-
-
-def parse_menu_category(lines, image=None):
-    """Категория по подсвеченному разделу левого меню (эвристика по яркости)."""
-    candidates = []
-    for line in lines or []:
-        if not isinstance(line, dict):
-            continue
-        label = menu_category_label(line.get("text", ""))
-        if not label:
-            continue
-        candidates.append((label, line))
-    if not candidates:
-        return None
-    if image is None or not hasattr(image, "crop"):
-        return candidates[0][0]
-    try:
-        best_label, best_score = candidates[0][0], -1.0
-        img_w, img_h = image.size
-        for label, line in candidates:
-            x = max(0, int(line.get("x", 0)))
-            y = max(0, int(line.get("y", 0)))
-            w = max(1, int(line.get("w", 0)))
-            h = max(1, int(line.get("h", 0)))
-            if x >= img_w or y >= img_h:
-                continue
-            box = (x, y, min(img_w, x + w), min(img_h, y + h))
-            crop = image.crop(box).convert("RGB").resize((1, 1))
-            r, g, b = crop.getpixel((0, 0))
-            lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
-            sat = (max(r, g, b) - min(r, g, b)) / 255.0
-            # shortcut: подсветка раздела ищется по насыщенности/яркости
-            # плашки; при смене вёрстки планшета подстроить порог/зону.
-            score = sat * 2.0 + lum
-            if score > best_score:
-                best_label, best_score = label, score
-        return best_label
-    except Exception:
-        return candidates[0][0]
-
-
-def parse_lot_card(lines):
-    """OCR-строки карточки лота / окна «Покупка товара» -> поля сделки."""
-    raw_dicts = _ocr_line_dicts(lines)
-    if raw_dicts and _is_purchase_modal(raw_dicts):
-        modal = parse_purchase_modal(raw_dicts)
-        if not modal:
-            return None
-        return {"name": modal["name"], "quantity": modal["quantity"],
-                "total_price": modal["total_price"],
-                "unit_price": modal["unit_price"]}
-    texts = []
-    for line in sorted((l for l in (lines or []) if isinstance(l, dict)),
-                       key=lambda r: (int(r.get("y", 0)), int(r.get("x", 0)))):
-        text = re.sub(r"\s+", " ", str(line.get("text", "")).strip())
-        if text:
-            texts.append(text)
-    if not texts:
-        return None
-    qty = None
-    total = unit = None
-    loose = []
-    for text in texts:
-        low = text.lower()
-        amounts = _money_amounts(text)
-        if qty is None:
-            found_qty = text_quantity(text)
-            if found_qty is not None:
-                qty = found_qty
-        if not amounts:
-            continue
-        if any(key in low for key in ("итог", "всего", "сумма", "к оплате",
-                                      "к списанию")):
-            if total is None:
-                total = max(amounts)
-        elif any(key in low for key in ("за шт", "за ед", "/шт", "/ шт",
-                                        "за 1 шт", "единицу")):
-            if unit is None:
-                unit = amounts[0]
-        else:
-            loose.extend(amounts)
-    if qty is None:
-        qty = 1
-    if total is None and unit is not None:
-        total = unit * qty
-    if total is None and loose:
-        total = max(loose)
-    if total is None or total <= 0:
-        return None
-    if unit is None:
-        unit = int(round(total / qty)) if qty > 0 else total
-    name = None
-    for text in texts:
-        low = text.lower()
-        if _money_amounts(text):
-            continue
-        if any(low.startswith(word) for word in LOT_LABELS):
-            continue
-        if text_quantity(text) is not None and re.search(r"(шт|кол|[xх×*])", low):
-            continue
-        if not re.search(r"[A-Za-zА-Яа-яЁё]", text):
-            continue
-        candidate = _clean_item(text)
-        if candidate and len(candidate) >= 2:
-            name = candidate
-            break
-    if not name:
-        return None
-    return {"name": name, "quantity": int(qty), "total_price": int(total),
-            "unit_price": int(unit)}
-
-
-def detect_money(lines, offset_x, offset_y, swap=False, avoid=None):
-    found = []
-    for line in lines:
-        text = line.get("text", "")
-        value = money_in_text(text)
-        if value is None or value <= 0:
-            continue
-        item = {"value": value,
-                "money_mark": bool(CURRENCY.search(text)),
-                "clean": bool(CLEAN_MONEY.fullmatch(text)),
-                "x": offset_x + int(line.get("x", 0)),
-                "y": offset_y + int(line.get("y", 0)),
-                "w": int(line.get("w", 0)),
-                "h": int(line.get("h", 0))}
-        box = (item["x"], item["y"], item["w"], item["h"])
-        if avoid and rects_overlap(box, avoid):   # текст нашего же оверлея
-            continue
-        found.append(item)
-    # Строка HUD — это только цифры со значком валюты. Уведомления и чат
-    # («Получено $5 000») отсекаем, чтобы не принять их за кошелёк.
-    clean = [item for item in found if item["clean"]]
-    marked = [item for item in found if item["money_mark"]]
-    found = clean if len(clean) >= 2 else marked if len(marked) >= 2 else found
-    found.sort(key=lambda item: item["y"])
-    if len(found) >= 3:
-        # Иконку кошелька над цифрами OCR иногда читает как третье мелкое
-        # число (< 1000). При наличии двух крупных сумм ниже её игнорируем.
-        large = [item for item in found if item["value"] >= 1000]
-        if len(large) >= 2:
-            found = large
-        if len(found) > 2:
-            found = found[-2:]
-    if len(found) >= 2:
-        cash, bank = found[-2], found[-1]
-        if swap:
-            cash, bank = bank, cash
-        return cash["value"], bank["value"], cash, bank
-    if found:
-        return found[0]["value"], None, found[0], None
-    return None, None, None, None
-
-
-def auto_strip():
-    """Левый нижний угол экрана: там Majestic показывает наличные и банк."""
-    width = USER32.GetSystemMetrics(0)
-    height = USER32.GetSystemMetrics(1)
-    w = max(320, int(width * 0.38))
-    h = max(200, int(height * 0.40))
-    return (0, height - h, w, h)
-
-
-def balance_poll_enabled(kassa):
-    """Резервный поллинг баланса включён, пока в настройках не записано «0»."""
-    return str(kassa.get_setting("balance_poll_on", "1")) != "0"
-
-
-def balance_poll_interval(kassa):
-    """Интервал резервного поллинга в секундах (balance_poll_ms, по умолчанию 1800)."""
-    try:
-        ms = int(float(kassa.get_setting("balance_poll_ms", "1800") or "1800"))
-    except (TypeError, ValueError):
-        ms = 1800
-    return max(0.6, min(10.0, ms / 1000.0))
-
-
-def gray_signature_bgra(bgra, width, height):
-    """Дешёвый серый отпечаток кадра из BGRA (без OCR) для сравнения зоны."""
-    _load_numpy()
-    if np is None:
-        return hashlib.md5(bytes(bgra)).hexdigest()
-    arr = np.frombuffer(bgra, dtype=np.uint8).reshape(height, width, 4)
-    gray = (arr[..., 0].astype(np.uint16) * 29 +
-            arr[..., 1].astype(np.uint16) * 150 +
-            arr[..., 2].astype(np.uint16) * 77) >> 8
-    step = max(1, int(np.ceil(width / 360)))
-    return gray[::step, ::step].astype(np.int16)
-
-
-def grab_region(region):
-    _load_pil()
-    if ImageGrab is None:
-        return None
-    x, y, w, h = region
-    try:
-        return ImageGrab.grab(bbox=(x, y, x + w, y + h), all_screens=True)
-    except Exception:
-        return None
-
-
-_mss_local = threading.local()
-
-
-def _mss_shot(region):
-    """Быстрый захват зоны через mss; дескрипторы закрываются сразу после снимка."""
-    _load_mss()
-    if mss is None:
-        return None
-    try:
-        x, y, w, h = (int(value) for value in region)
-        if w <= 0 or h <= 0:
-            return None
-        with mss.mss() as sct:
-            return sct.grab({"left": x, "top": y, "width": w, "height": h})
-    except Exception:
-        return None
-
-
-def capture_region(region):
-    """Снимок строго обрезанной зоны: mss (быстро), иначе ImageGrab."""
-    _load_pil()
-    _load_mss()
-    if mss is not None and Image is not None:
-        shot = _mss_shot(region)
-        if shot is not None:
-            try:
-                return Image.frombytes("RGB", shot.size, shot.bgra,
-                                       "raw", "BGRX")
-            except Exception:
-                pass
-    return grab_region(region)
-
-
-def frames_differ(prev, cur, pixel_delta=10, ratio=0.002):
-    """Заметно ли изменился серый кадр (numpy) или хеш-отпечаток."""
-    _load_numpy()
-    if prev is None or cur is None:
-        return True
-    if isinstance(prev, str) or isinstance(cur, str):
-        return prev != cur
-    if np is None:
-        return prev != cur
-    if getattr(prev, "shape", None) != getattr(cur, "shape", None):
-        return True
-    try:
-        diff = int(np.count_nonzero(
-            np.abs(prev.astype(np.int16) - cur.astype(np.int16)) > pixel_delta))
-    except Exception:
-        return True
-    return diff >= max(1, int(getattr(prev, "size", 0) * ratio))
-
-
-def grab_region_gray(region):
-    """Снимок зоны + серый уменьшенный кадр для сравнения. -> (PIL image, signature)."""
-    _load_pil()
-    _load_mss()
-    _load_numpy()
-    if mss is not None and np is not None:
-        shot = _mss_shot(region)
-        if shot is not None:
-            try:
-                image = None
-                if Image is not None:
-                    image = Image.frombytes("RGB", shot.size, shot.bgra,
-                                            "raw", "BGRX")
-                bgra = np.frombuffer(shot.bgra, dtype=np.uint8).reshape(
-                    shot.height, shot.width, 4)
-                gray = (bgra[..., 0].astype(np.uint16) * 29 +
-                        bgra[..., 1].astype(np.uint16) * 150 +
-                        bgra[..., 2].astype(np.uint16) * 77) >> 8
-                step = max(1, int(np.ceil(shot.width / 360)))
-                return image, gray[::step, ::step].astype(np.int16)
-            except Exception:
-                pass
-    image = grab_region(region)
-    if image is None:
-        return None, None
-    if np is not None:
-        try:
-            gray = np.asarray(image.convert("L"), dtype=np.int16)
-            step = max(1, int(np.ceil(gray.shape[1] / 360)))
-            return image, gray[::step, ::step]
-        except Exception:
-            pass
-    return image, hashlib.md5(image.tobytes()).hexdigest()
-
-
-def save_ocr_image(image, path, target_width=360):
-    """Мелкие клочки HUD Windows OCR читает только после увеличения."""
-    _load_pil()
-    scale = max(2, min(4, target_width // max(1, image.width)))
-    scale = min(scale, max(1, 5200 // max(1, max(image.size))))
-    if scale > 1:
-        image = image.resize((image.width * scale, image.height * scale),
-                             Image.LANCZOS)
-    image.save(path)
 
 
 # ---------------------------------------------------------------- оформление
@@ -5242,7 +3407,7 @@ C_AMBER = _PALETTE["amber"]
 F = "Segoe UI Variable Text"
 FONT_FILE = resource_path("fonts/Inter.ttf")
 KEEP_OUT = "#010203"  # этот цвет окно оверлея делает прозрачным
-CARD_RADIUS = 12
+CARD_RADIUS = 14
 
 
 def apply_palette(theme=None):
@@ -5573,21 +3738,36 @@ def _text_px(size):
     return max(8, int(round(size * scaling)))
 
 
+_PIL_FONTS = {}
+
+
 def _pil_font(px, bold=False):
     _load_pil()
     if ImageFont is None:
         return None
+    key = (max(6, int(px)), bool(bold))
+    hit = _PIL_FONTS.get(key)
+    if hit is not None:
+        return hit
     names = (("seguisb.ttf", "segoeuib.ttf", "arialbd.ttf") if bold
              else ("segoeui.ttf", "segoeuisl.ttf", "arial.ttf"))
+    font = None
     for name in names:
         try:
-            return ImageFont.truetype(name, max(6, int(px)))
+            font = ImageFont.truetype(name, key[0])
+            break
         except Exception:
             pass
-    try:
-        return ImageFont.load_default()
-    except Exception:
-        return None
+    if font is None:
+        try:
+            font = ImageFont.load_default()
+        except Exception:
+            return None
+    _PIL_FONTS[key] = font
+    return font
+
+
+_UI_PIL_FONTS = {}
 
 
 def _ui_pil_font(px, bold=False):
@@ -5596,6 +3776,11 @@ def _ui_pil_font(px, bold=False):
     if ImageFont is None:
         return None
     px = max(6, int(round(px)))
+    key = (px, bool(bold))
+    hit = _UI_PIL_FONTS.get(key)
+    if hit is not None:
+        return hit
+    font = None
     if FONT_FILE.exists():
         try:
             font = ImageFont.truetype(str(FONT_FILE), px)
@@ -5606,21 +3791,25 @@ def _ui_pil_font(px, bold=False):
                         break
                     except Exception:
                         continue
-            return font
         except Exception:
-            pass
-    names = (("SegUIVar.ttf", "seguisb.ttf", "segoeuib.ttf", "arialbd.ttf")
-             if bold else
-             ("SegUIVar.ttf", "segoeui.ttf", "segoeuisl.ttf", "arial.ttf"))
-    for name in names:
+            font = None
+    if font is None:
+        names = (("SegUIVar.ttf", "seguisb.ttf", "segoeuib.ttf", "arialbd.ttf")
+                 if bold else
+                 ("SegUIVar.ttf", "segoeui.ttf", "segoeuisl.ttf", "arial.ttf"))
+        for name in names:
+            try:
+                font = ImageFont.truetype(name, px)
+                break
+            except Exception:
+                pass
+    if font is None:
         try:
-            return ImageFont.truetype(name, px)
+            font = ImageFont.load_default()
         except Exception:
-            pass
-    try:
-        return ImageFont.load_default()
-    except Exception:
-        return None
+            return None
+    _UI_PIL_FONTS[key] = font
+    return font
 
 
 def _text_photo(text, color, size=10, bold=False, bg=None):
@@ -5653,7 +3842,7 @@ def _text_photo(text, color, size=10, bold=False, bg=None):
         photo = ImageTk.PhotoImage(img)
     except Exception:
         return None
-    if len(_TEXT_PHOTOS) > 400:
+    if len(_TEXT_PHOTOS) > 200:
         _TEXT_PHOTOS.clear()
     _TEXT_PHOTOS[key] = photo
     return photo
@@ -5756,7 +3945,7 @@ def _label_photo(text, fg, bg, size, bold, wrap=0, justify="left"):
         photo = ImageTk.PhotoImage(big.resize((out_w, out_h), Image.LANCZOS))
     except Exception:
         return None
-    if len(_LABEL_PHOTOS) > 400:
+    if len(_LABEL_PHOTOS) > 200:
         _LABEL_PHOTOS.clear()
     _LABEL_PHOTOS[key] = photo
     return photo
@@ -5921,22 +4110,28 @@ def _game_pill_photo(on, phase, width, height=34):
     return photo
 
 
-def _nav_render(key, label, w, h, state, fg, fill):
+def _nav_render(icon, label, w, h, state, fg, fill, accent=""):
     """Пункт меню целиком рисуется в 4x и уменьшается — без рваных линий."""
     _load_pil()
     if Image is None or ImageDraw is None or ImageTk is None or w < 8 or h < 8:
         return None
-    cache_key = (key, label, w, h, state, fg, fill)
+    acc_color = accent or C_ACCENT
+    cache_key = (icon, label, w, h, state, fg, fill,
+                 acc_color if state == "active" else "")
     if cache_key in _NAV_PHOTO_CACHE:
         return _NAV_PHOTO_CACHE[cache_key]
     scale = 4
     img = Image.new("RGBA", (w * scale, h * scale), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     if state != "idle":
-        d.rounded_rectangle((0, scale, w * scale - 1, h * scale - 1 - scale),
+        d.rounded_rectangle((0, 0, w * scale - 1, h * scale - 1),
                             radius=12 * scale, fill=fill, outline=fill)
-    cx, cy = 21 * scale, h * scale / 2
-    lw = max(1, int(round(1.8 * scale)))
+    if state == "active":
+        # тонкий индикатор активной вкладки слева (3 px)
+        d.rounded_rectangle((5 * scale, 9 * scale, 8 * scale, (h - 9) * scale),
+                            radius=2 * scale, fill=acc_color)
+    cx, cy = 24 * scale, h * scale / 2
+    lw = max(1, int(round(1.6 * scale)))
 
     def pt(x, y):
         return (cx + x * scale, cy + y * scale)
@@ -5948,56 +4143,150 @@ def _nav_render(key, label, w, h, state, fg, fill):
         for x, y in (pts[0], pts[-1]):
             d.ellipse((x - r, y - r, x + r, y + r), fill=fg)
 
-    if key == "home":
+    def oval(r, dx=0, dy=0, fill=False, width=lw):
+        box = (cx + (dx - r) * scale, cy + (dy - r) * scale,
+               cx + (dx + r) * scale, cy + (dy + r) * scale)
+        if fill:
+            d.ellipse(box, fill=fg)
+        else:
+            d.ellipse(box, outline=fg, width=width)
+
+    def arc(r, start, end, dx=0, dy=0, width=lw):
+        box = (cx + (dx - r) * scale, cy + (dy - r) * scale,
+               cx + (dx + r) * scale, cy + (dy + r) * scale)
+        d.arc(box, start, end, fill=fg, width=width)
+
+    if icon == "home":
         line([(-8, -1), (0, -8), (8, -1)])
         line([(-6, -1), (-6, 7), (6, 7), (6, -1)])
-        line([(-2, 7), (-2, 2), (2, 1), (2, 7)])
-    elif key == "logs":
-        d.ellipse((cx - 7 * scale, cy - 7 * scale, cx + 7 * scale, cy + 7 * scale),
-                  outline=fg, width=lw)
-        line([(0, -4), (0, 0), (4, 2)], width=max(1, lw - 1))
-    elif key == "stats":
-        for dx, top in ((-6, 0), (0, -7), (6, -3)):
-            line([(dx, 7), (dx, top)], width=max(1, int(round(3.2 * scale))))
-    elif key == "online":
-        base_y = cy + 4 * scale
-        for radius in (4, 7, 10):
-            r = radius * scale
-            d.arc((cx - r, base_y - r, cx + r, base_y + r), 225, 315,
-                  fill=fg, width=lw)
-        d.ellipse((cx - 2 * scale, base_y - 2 * scale,
-                   cx + 2 * scale, base_y + 2 * scale), fill=fg)
-    elif key == "market":
-        d.ellipse((cx - 7 * scale, cy - 7 * scale, cx + 7 * scale, cy + 7 * scale),
-                  outline=fg, width=lw)
-        coin_font = _pil_font(9 * scale, True)
-        if coin_font is not None:
-            d.text((cx, cy), "$", font=coin_font, fill=fg, anchor="mm")
-    elif key == "theme":
-        d.ellipse((cx - 8 * scale, cy - 8 * scale, cx + 8 * scale, cy + 8 * scale),
-                  outline=fg, width=lw)
-        for dx, dy in ((-3, -3), (3, -2), (-2, 3), (3, 3)):
-            rr = 1.7 * scale
-            d.ellipse((cx + dx * scale - rr, cy + dy * scale - rr,
-                       cx + dx * scale + rr, cy + dy * scale + rr), fill=fg)
-    elif key == "settings":
-        d.ellipse((cx - 4 * scale, cy - 4 * scale, cx + 4 * scale, cy + 4 * scale),
-                  outline=fg, width=lw)
-        for dx, dy in ((0, -8), (0, 8), (-8, 0), (8, 0), (5.6, 5.6),
-                       (-5.6, 5.6), (5.6, -5.6), (-5.6, -5.6)):
-            line([(dx * 0.72, dy * 0.72), (dx, dy)], width=max(1, lw - 1))
+        line([(-2.2, 7), (-2.2, 2), (2.2, 2), (2.2, 7)])
+    elif icon == "history":
+        arc(6, 270, 360)
+        arc(6, 0, 180)
+        arc(6.5, 225, 270)
+        line([(-4.6, -4.6), (-6, -2.67)])
+        line([(-6, -6), (-6, -2.67), (-2.67, -2.67)])
+        line([(0, -3.4), (0, 0.2), (2.8, 1.6)], width=max(1, lw - 1))
+    elif icon == "bar-chart":
+        for dx, top in ((-5, 1), (0, -6), (5, -2)):
+            line([(dx, 7), (dx, top)])
+    elif icon == "activity":
+        line([(-8, 0), (-4.6, 0), (-2.6, 5.8), (0.4, -5.8), (2.4, 0), (8, 0)])
+    elif icon == "calculator":
+        d.rounded_rectangle(
+            (cx - 6.5 * scale, cy - 8 * scale,
+             cx + 6.5 * scale, cy + 8 * scale),
+            radius=2.2 * scale, outline=fg, width=lw)
+        line([(-3.5, -4.5), (3.5, -4.5)])
+        for bx in (-3, 0, 3):
+            for by in (0, 4):
+                oval(1.0, bx, by, fill=True)
+    elif icon == "timer":
+        oval(6, 0, 1)
+        line([(0, -5), (0, -8)])
+        line([(-2.5, -8), (2.5, -8)])
+        line([(4.2, -3.2), (5.7, -4.7)], width=max(1, lw - 1))
+        line([(0, 1), (0, -2.6)], width=max(1, lw - 1))
+        line([(0, 1), (2.6, 2.6)], width=max(1, lw - 1))
+    elif icon == "book-open":
+        line([(-8, -5.5), (-1.2, -4), (-1.2, 6.5), (-8, 5), (-8, -5.5)])
+        line([(8, -5.5), (1.2, -4), (1.2, 6.5), (8, 5), (8, -5.5)])
+        line([(0, -3.2), (0, 5.2)], width=max(1, lw - 1))
+    elif icon == "shopping-bag":
+        d.rounded_rectangle(
+            (cx - 6 * scale, cy - 3 * scale, cx + 6 * scale, cy + 8 * scale),
+            radius=2 * scale, outline=fg, width=lw)
+        arc(3.4, 180, 360, dy=-3.5)
+    elif icon == "palette":
+        oval(7.5)
+        oval(2.0, 2.8, 2.8)
+        for dx, dy in ((-3.2, -2.8), (-0.6, -4.4), (2.6, -3.6)):
+            oval(1.1, dx, dy, fill=True)
+    elif icon == "settings":
+        oval(5.2)
+        oval(1.9)
+        for i in range(8):
+            ang = math.pi * i / 4.0
+            ca, sa = math.cos(ang), math.sin(ang)
+            line([(ca * 5.2, sa * 5.2), (ca * 8.0, sa * 8.0)],
+                 width=max(1, int(round(lw * 1.5))))
+    elif icon == "help-circle":
+        oval(7.5)
+        font = _pil_font(int(round(9 * scale)), True)
+        if font is not None:
+            d.text((cx, cy + 0.2 * scale), "?", font=font, fill=fg, anchor="mm")
+        else:
+            line([(-1.5, -2), (0, -3.5), (1.8, -2), (0, 0.5)])
+            oval(0.7, 0, 3.2, fill=True)
+    elif icon == "briefcase":
+        d.rounded_rectangle(
+            (cx - 8 * scale, cy - 3 * scale, cx + 8 * scale, cy + 7 * scale),
+            radius=2 * scale, outline=fg, width=lw)
+        arc(3.2, 180, 360, dy=-3)
+        line([(-8, 1.5), (8, 1.5)], width=max(1, lw - 1))
+        oval(1.1, 0, 1.5, fill=True)
+    elif icon == "person":
+        oval(3.0, 0, -3.6)
+        arc(6.4, 180, 360, dy=6.8)
+    elif icon == "utensils":
+        line([(-4, -7), (-4, 7)])
+        line([(-6, -7), (-6, -2)])
+        line([(-2, -7), (-2, -2)])
+        line([(-6, -2), (-2, -2)])
+        line([(4, -7), (4, 7)])
+        line([(4, -7), (6.4, -4.5), (6.4, 1), (4, 1)])
+    elif icon == "wrench":
+        line([(-6, 6), (1.6, -1.6)])
+        arc(3.0, 25, 310, dx=3.6, dy=-3.6)
+    elif icon == "scales":
+        line([(0, -7), (0, 6)])
+        line([(-6, -4.5), (6, -4.5)])
+        line([(-4.5, 6), (4.5, 6)])
+        line([(-8.5, -1.5), (-5.5, -4.5), (-2.5, -1.5), (-8.5, -1.5)])
+        line([(2.5, -1.5), (5.5, -4.5), (8.5, -1.5), (2.5, -1.5)])
+    elif icon == "arrows":
+        line([(-3.5, -7), (-3.5, 7)])
+        line([(-6.3, -4), (-3.5, -7), (-0.7, -4)])
+        line([(3.5, 7), (3.5, -7)])
+        line([(0.7, 4), (3.5, 7), (6.3, 4)])
+    elif icon == "mask":
+        oval(7.0, 0, -1)
+        oval(1.5, -3.1, -2.2, fill=True)
+        oval(1.5, 3.1, -2.2, fill=True)
+        line([(-4.5, 2.8), (4.5, 2.8)], width=max(1, lw - 1))
+    elif icon == "target":
+        oval(7.0)
+        oval(3.2)
+        oval(1.0, fill=True)
+        for seg in ([(-8, 0), (-5.4, 0)], [(5.4, 0), (8, 0)],
+                    [(0, -8), (0, -5.4)], [(0, 5.4), (0, 8)]):
+            line(seg, width=max(1, lw - 1))
+    elif icon == "zap":
+        line([(2, -8), (-3.5, 0.5), (0.5, 0.5), (-2, 8),
+              (4, -1.5), (0, -1.5), (2, -8)])
+    elif icon == "snowflake":
+        for ang in (0, 60, 120):
+            rad = math.radians(ang)
+            dx, dy = 8.0 * math.cos(rad), 8.0 * math.sin(rad)
+            line([(-dx, -dy), (dx, dy)])
+            for s in (-1, 1):
+                ex, ey = s * dx * 0.68, s * dy * 0.68
+                for off in (42, -42):
+                    a = math.radians(ang + off)
+                    bx, by = s * 3.0 * math.cos(a), s * 3.0 * math.sin(a)
+                    line([(ex, ey), (ex + bx, ey + by)],
+                         width=max(1, lw - 1))
+        oval(1.5, fill=True)
     else:
-        d.ellipse((cx - 7 * scale, cy - 7 * scale, cx + 7 * scale, cy + 7 * scale),
-                  outline=fg, width=lw)
-        d.text((cx, cy), "?", font=_pil_font(9 * scale, True), fill=fg,
-               anchor="mm")
+        oval(7)
+        oval(1.5, fill=True)
     label_font = _pil_font(_text_px(11) * scale, state == "active")
     if label_font is not None:
-        d.text((44 * scale, h * scale / 2), label, font=label_font, fill=fg,
+        d.text((46 * scale, h * scale / 2), label, font=label_font, fill=fg,
                anchor="lm")
     img = img.resize((w, h), Image.LANCZOS)
     photo = ImageTk.PhotoImage(img)
-    if len(_NAV_PHOTO_CACHE) > 120:
+    if len(_NAV_PHOTO_CACHE) > 160:
         _NAV_PHOTO_CACHE.clear()
     _NAV_PHOTO_CACHE[cache_key] = photo
     return photo
@@ -6026,7 +4315,7 @@ def _btn_render(text, size, bold, w, h, fill, outline, fg, radius=None):
                anchor="mm")
     img = img.resize((w, h), Image.LANCZOS)
     photo = ImageTk.PhotoImage(img)
-    if len(_BTN_PHOTOS) > 400:
+    if len(_BTN_PHOTOS) > 200:
         _BTN_PHOTOS.clear()
     _BTN_PHOTOS[key] = photo
     return photo
@@ -6097,7 +4386,7 @@ def _set_app_id():
     """Своя группа на панели задач, чтобы Windows брала значок программы."""
     try:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
-            "Majestic.Kassa")
+            "Majestic.Helper")
     except Exception:
         pass
 
@@ -6349,57 +4638,147 @@ class Toggle(tk.Canvas):
 
 
 def _nav_icon(canvas, key, cx, cy, color):
-    w = 1.8
+    """Запасные векторные иконки на Canvas, если Pillow недоступен."""
+    w = 1.6
+
+    def line(points, width=w):
+        flat = []
+        for x, y in points:
+            flat.extend((cx + x, cy + y))
+        canvas.create_line(*flat, fill=color, width=width,
+                           capstyle="round", joinstyle="round")
+
+    def oval(r, dx=0, dy=0, fill=""):
+        canvas.create_oval(cx + dx - r, cy + dy - r, cx + dx + r,
+                           cy + dy + r, outline="" if fill else color,
+                           fill=fill, width=w)
+
     if key == "home":
-        canvas.create_line(cx - 8, cy - 1, cx, cy - 8, cx + 8, cy - 1, fill=color,
-                           width=w, joinstyle="round", capstyle="round")
-        canvas.create_line(cx - 6, cy - 1, cx - 6, cy + 7, cx + 6, cy + 7,
-                           cx + 6, cy - 1, fill=color, width=w, joinstyle="round")
-        canvas.create_line(cx - 2, cy + 7, cx - 2, cy + 2, cx + 2, cy + 1,
-                           cx + 2, cy + 7, fill=color, width=w)
-    elif key == "logs":
-        canvas.create_oval(cx - 7, cy - 7, cx + 7, cy + 7, outline=color, width=w)
-        canvas.create_line(cx, cy - 4, cx, cy, cx + 4, cy + 2, fill=color,
-                           width=w, capstyle="round", joinstyle="round")
-    elif key == "stats":
-        for dx, top in ((-6, 0), (0, -7), (6, -3)):
-            canvas.create_line(cx + dx, cy + 7, cx + dx, cy + top, fill=color,
-                               width=3.2, capstyle="round")
-    elif key == "online":
-        canvas.create_oval(cx - 2, cy + 2, cx + 2, cy + 6, fill=color, outline=color)
-        for r in (5, 9):
-            canvas.create_arc(cx - r, cy + 4 - r, cx + r, cy + 4 + r,
-                              start=45, extent=90, style="arc", outline=color,
-                              width=w)
-    elif key == "market":
-        canvas.create_oval(cx - 7, cy - 7, cx + 7, cy + 7, outline=color, width=w)
-        _canvas_text(canvas, cx, cy, "$", color, 9, True)
-    elif key == "theme":
-        canvas.create_oval(cx - 8, cy - 8, cx + 8, cy + 8, outline=color, width=w)
-        for dx, dy in ((-3, -3), (3, -2), (-2, 3), (3, 3)):
-            canvas.create_oval(cx + dx - 1.5, cy + dy - 1.5,
-                               cx + dx + 1.5, cy + dy + 1.5,
-                               fill=color, outline="")
+        line([(-8, -1), (0, -8), (8, -1)])
+        line([(-6, -1), (-6, 7), (6, 7), (6, -1)])
+        line([(-2.2, 7), (-2.2, 2), (2.2, 2), (2.2, 7)])
+    elif key == "history":
+        canvas.create_arc(cx - 6, cy - 6, cx + 6, cy + 6, start=270, extent=270,
+                          style="arc", outline=color, width=w)
+        line([(-6, -6), (-6, -2.7), (-2.7, -2.7)])
+        line([(0, -3.4), (0, 0.2), (2.8, 1.6)], width=max(1, w - 0.4))
+    elif key == "bar-chart":
+        for dx, top in ((-5, 1), (0, -6), (5, -2)):
+            line([(dx, 7), (dx, top)])
+    elif key == "activity":
+        line([(-8, 0), (-4.6, 0), (-2.6, 5.8), (0.4, -5.8), (2.4, 0), (8, 0)])
+    elif key == "calculator":
+        canvas.create_rectangle(cx - 6.5, cy - 8, cx + 6.5, cy + 8,
+                                outline=color, width=w)
+        line([(-3.5, -4.5), (3.5, -4.5)])
+        for bx in (-3, 0, 3):
+            for by in (0, 4):
+                oval(1.0, bx, by, fill=color)
+    elif key == "timer":
+        oval(6, 0, 1)
+        line([(0, -5), (0, -8)])
+        line([(-2.5, -8), (2.5, -8)])
+        line([(0, 1), (0, -2.6)], width=max(1, w - 0.4))
+        line([(0, 1), (2.6, 2.6)], width=max(1, w - 0.4))
+    elif key == "book-open":
+        line([(-8, -5.5), (-1.2, -4), (-1.2, 6.5), (-8, 5), (-8, -5.5)])
+        line([(8, -5.5), (1.2, -4), (1.2, 6.5), (8, 5), (8, -5.5)])
+        line([(0, -3.2), (0, 5.2)], width=max(1, w - 0.4))
+    elif key == "shopping-bag":
+        canvas.create_rectangle(cx - 6, cy - 3, cx + 6, cy + 8,
+                                outline=color, width=w)
+        canvas.create_arc(cx - 3.4, cy - 6.8, cx + 3.4, cy - 0.2,
+                          start=0, extent=180, style="arc", outline=color, width=w)
+    elif key == "palette":
+        oval(7.5)
+        oval(2.0, 2.8, 2.8)
+        for dx, dy in ((-3.2, -2.8), (-0.6, -4.4), (2.6, -3.6)):
+            oval(1.1, dx, dy, fill=color)
     elif key == "settings":
-        canvas.create_oval(cx - 4, cy - 4, cx + 4, cy + 4, outline=color, width=w)
-        for dx, dy in ((0, -8), (0, 8), (-8, 0), (8, 0), (5.6, 5.6),
-                       (-5.6, 5.6), (5.6, -5.6), (-5.6, -5.6)):
-            canvas.create_line(cx + dx * 0.72, cy + dy * 0.72, cx + dx, cy + dy,
-                               fill=color, width=w, capstyle="round")
+        oval(5.2)
+        oval(1.9)
+        for dx, dy in ((0, -8), (0, 8), (-8, 0), (8, 0), (5.7, 5.7),
+                       (-5.7, 5.7), (5.7, -5.7), (-5.7, -5.7)):
+            line([(dx * 0.68, dy * 0.68), (dx, dy)], width=w)
+    elif key == "briefcase":
+        canvas.create_rectangle(cx - 8, cy - 3, cx + 8, cy + 7,
+                                outline=color, width=w)
+        canvas.create_arc(cx - 3.2, cy - 6.2, cx + 3.2, cy - 0.2,
+                          start=0, extent=180, style="arc", outline=color, width=w)
+        line([(-8, 1.5), (8, 1.5)], width=max(1, w - 0.4))
+        oval(1.1, 0, 1.5, fill=color)
+    elif key == "person":
+        oval(3.0, 0, -3.6)
+        canvas.create_arc(cx - 6.4, cy - 0.2, cx + 6.4, cy + 12.6,
+                          start=0, extent=180, style="arc", outline=color, width=w)
+    elif key == "utensils":
+        line([(-4, -7), (-4, 7)])
+        line([(-6, -7), (-6, -2)])
+        line([(-2, -7), (-2, -2)])
+        line([(-6, -2), (-2, -2)])
+        line([(4, -7), (4, 7)])
+        line([(4, -7), (6.4, -4.5), (6.4, 1), (4, 1)])
+    elif key == "wrench":
+        line([(-6, 6), (1.6, -1.6)])
+        canvas.create_arc(cx + 0.6, cy - 6.6, cx + 6.6, cy - 0.6,
+                          start=25, extent=285, style="arc", outline=color, width=w)
+    elif key == "scales":
+        line([(0, -7), (0, 6)])
+        line([(-6, -4.5), (6, -4.5)])
+        line([(-4.5, 6), (4.5, 6)])
+        line([(-8.5, -1.5), (-5.5, -4.5), (-2.5, -1.5), (-8.5, -1.5)])
+        line([(2.5, -1.5), (5.5, -4.5), (8.5, -1.5), (2.5, -1.5)])
+    elif key == "arrows":
+        line([(-3.5, -7), (-3.5, 7)])
+        line([(-6.3, -4), (-3.5, -7), (-0.7, -4)])
+        line([(3.5, 7), (3.5, -7)])
+        line([(0.7, 4), (3.5, 7), (6.3, 4)])
+    elif key == "mask":
+        oval(7.0, 0, -1)
+        oval(1.5, -3.1, -2.2, fill=color)
+        oval(1.5, 3.1, -2.2, fill=color)
+        line([(-4.5, 2.8), (4.5, 2.8)], width=max(1, w - 0.4))
+    elif key == "target":
+        oval(7.0)
+        oval(3.2)
+        oval(1.0, fill=color)
+        for seg in ([(-8, 0), (-5.4, 0)], [(5.4, 0), (8, 0)],
+                    [(0, -8), (0, -5.4)], [(0, 5.4), (0, 8)]):
+            line(seg, width=max(1, w - 0.4))
+    elif key == "zap":
+        line([(2, -8), (-3.5, 0.5), (0.5, 0.5), (-2, 8),
+              (4, -1.5), (0, -1.5), (2, -8)])
+    elif key == "snowflake":
+        for ang in (0, 60, 120):
+            rad = math.radians(ang)
+            dx, dy = 8.0 * math.cos(rad), 8.0 * math.sin(rad)
+            line([(-dx, -dy), (dx, dy)])
+            for s in (-1, 1):
+                ex, ey = s * dx * 0.68, s * dy * 0.68
+                for off in (42, -42):
+                    a = math.radians(ang + off)
+                    bx, by = s * 3.0 * math.cos(a), s * 3.0 * math.sin(a)
+                    line([(ex, ey), (ex + bx, ey + by)],
+                         width=max(1, w - 0.4))
+        oval(1.5, 0, 0, fill=color)
     else:
-        canvas.create_oval(cx - 7, cy - 7, cx + 7, cy + 7, outline=color, width=w)
+        oval(7.5)
         _canvas_text(canvas, cx, cy, "?", color, 8, True)
 
 
 class NavItem(tk.Canvas):
-    """Пункт бокового меню: иконка + подпись, активный — розовая плашка."""
+    """Пункт бокового меню: иконка + подпись, активный — мягкая плашка."""
 
-    H = 44
+    H = 34
 
-    def __init__(self, parent, key, label, command):
+    def __init__(self, parent, key, label, command, icon=None, accent=None):
         self.key, self.label, self.command = key, label, command
+        self.icon = icon or key
+        self.accent = accent
         self._bg = _parent_bg(parent)
         self._active = self._hover = False
+        self._hover_t = 0.0
+        self._hover_job = None
         super().__init__(parent, bg=self._bg, highlightthickness=0, bd=0,
                          height=self.H, cursor="hand2", takefocus=1)
         self.bind("<Button-1>", lambda _e: self.command())
@@ -6407,7 +4786,16 @@ class NavItem(tk.Canvas):
         self.bind("<Enter>", lambda _e: self._set_hover(True))
         self.bind("<Leave>", lambda _e: self._set_hover(False))
         self.bind("<Configure>", lambda _e: self._draw())
+        self.bind("<Destroy>", self._on_destroy, add="+")
         self._draw()
+
+    def _on_destroy(self, _event):
+        if self._hover_job is not None:
+            try:
+                self.after_cancel(self._hover_job)
+            except Exception:
+                pass
+            self._hover_job = None
 
     def set_active(self, on):
         if on != self._active:
@@ -6415,37 +4803,240 @@ class NavItem(tk.Canvas):
             self._draw()
 
     def _set_hover(self, on):
+        if on == self._hover:
+            return
         self._hover = on
-        self._draw()
+        if self._hover_job is not None:
+            try:
+                self.after_cancel(self._hover_job)
+            except Exception:
+                pass
+            self._hover_job = None
+        start = self._hover_t
+        target = 1.0 if on else 0.0
+        steps = 4
+
+        def step(i):
+            self._hover_job = None
+            try:
+                self._hover_t = start + (target - start) * (i / steps)
+                self._draw()
+                if i < steps:
+                    self._hover_job = self.after(16, lambda: step(i + 1))
+            except tk.TclError:
+                pass
+
+        self._hover_job = self.after(1, lambda: step(1))
 
     def _draw(self):
         try:
             self.delete("all")
-            w = self.winfo_width() if self.winfo_width() > 1 else 190
+            w = self.winfo_width() if self.winfo_width() > 1 else 200
             h = self.H
+            acc = self.accent or C_ACCENT
             if self._active:
-                state, fill, fg = "active", C_ACCENT, C_ON_ACCENT
-            elif self._hover:
-                state, fill, fg = "hover", C_CARD2, C_TEXT
+                state = "active"
+                fill = _theme_mix(acc, C_CARD, 0.80)
+                fg = C_TEXT
+            elif self._hover_t > 0:
+                state = "hover"
+                fill = _theme_mix(self._bg, C_CARD2, self._hover_t)
+                base_fg = self.accent or C_MUTED
+                fg = _theme_mix(base_fg, C_TEXT, self._hover_t * 0.5)
             else:
-                state, fill, fg = "idle", self._bg, C_MUTED
-            photo = _nav_render(self.key, self.label, w, h, state, fg, fill)
+                state, fill, fg = "idle", self._bg, self.accent or C_MUTED
+            photo = _nav_render(self.icon, self.label, w, h, state, fg, fill,
+                                accent=self.accent or "")
             if photo is not None:
                 self._photo = photo
                 self.create_image(0, 0, anchor="nw", image=photo)
                 return
             # запасной вариант без Pillow: обычные линии Canvas
-            if state == "active":
-                font = (F, 12, "bold")
-            else:
-                font = (F, 12)
+            font = (F, 12, "bold") if state == "active" else (F, 12)
             if state != "idle":
-                round_rect(self, 0, 1, w - 1, h - 2, 12, fill=fill, outline=fill)
-            _nav_icon(self, self.key, 21, h / 2, fg)
-            self.create_text(44, h / 2, text=self.label, anchor="w", fill=fg,
+                round_rect(self, 0, 0, w - 1, h - 1, 12, fill=fill, outline=fill)
+            if state == "active":
+                round_rect(self, 5, 9, 8, h - 9, 2, fill=acc,
+                           outline=acc)
+            _nav_icon(self, self.icon, 24, h / 2, fg)
+            self.create_text(46, h / 2, text=self.label, anchor="w", fill=fg,
                              font=font)
         except tk.TclError:
             pass
+
+
+class NavGroupHeader(tk.Canvas):
+    """Кликабельный заголовок аккордеона со стрелкой и плавным hover."""
+
+    H = 26
+
+    def __init__(self, parent, title, command):
+        self.title = title
+        self.command = command
+        self._bg = _parent_bg(parent)
+        self._open = False
+        self._hover_t = 0.0
+        self._hover_job = None
+        super().__init__(parent, bg=self._bg, height=self.H,
+                         highlightthickness=0, bd=0, cursor="hand2", takefocus=1)
+        self.bind("<Button-1>", lambda _e: self.command())
+        self.bind("<Return>", lambda _e: self.command())
+        self.bind("<space>", lambda _e: self.command())
+        self.bind("<Enter>", lambda _e: self._animate_hover(1.0))
+        self.bind("<Leave>", lambda _e: self._animate_hover(0.0))
+        self.bind("<Configure>", lambda _e: self._draw())
+        self.bind("<Destroy>", self._on_destroy, add="+")
+        self._draw()
+
+    def _on_destroy(self, _event):
+        if self._hover_job is not None:
+            try:
+                self.after_cancel(self._hover_job)
+            except Exception:
+                pass
+            self._hover_job = None
+
+    def set_open(self, on):
+        on = bool(on)
+        if on != self._open:
+            self._open = on
+            self._draw()
+
+    def _animate_hover(self, target):
+        if self._hover_job is not None:
+            try:
+                self.after_cancel(self._hover_job)
+            except Exception:
+                pass
+            self._hover_job = None
+        start = self._hover_t
+        steps = 4
+
+        def step(i):
+            self._hover_job = None
+            try:
+                self._hover_t = start + (target - start) * (i / steps)
+                self._draw()
+                if i < steps:
+                    self._hover_job = self.after(16, lambda: step(i + 1))
+            except tk.TclError:
+                pass
+
+        self._hover_job = self.after(1, lambda: step(1))
+
+    def _draw(self):
+        try:
+            self.delete("all")
+            w = self.winfo_width() if self.winfo_width() > 1 else 200
+            h = self.H
+            t = self._hover_t
+            if t > 0:
+                fill = _theme_mix(self._bg, C_CARD2, t)
+                round_rect(self, 4, 2, w - 5, h - 2, 8, fill=fill, outline=fill)
+            fg = _theme_mix(C_DIM, C_TEXT, t)
+            arrow = "▾" if self._open else "▸"
+            self.create_text(17, h / 2, text=arrow, anchor="center",
+                             fill=C_ACCENT if self._open else fg,
+                             font=(F, 10))
+            self.create_text(28, h / 2, text=self.title, anchor="w",
+                             fill=fg, font=(F, 9, "bold"))
+        except tk.TclError:
+            pass
+
+
+class NavAccordion(tk.Frame):
+    """Сворачиваемая группа меню: плавное раскрытие/скрытие пунктов."""
+
+    def __init__(self, parent, title, open_=False, on_toggle=None):
+        super().__init__(parent, bg=_parent_bg(parent))
+        self._open = bool(open_)
+        self._full = 0
+        self._height = 0.0
+        self._anim_job = None
+        self.on_toggle = on_toggle
+        self.header = NavGroupHeader(self, title, self.toggle)
+        self.header.pack(fill="x", pady=(2, 0))
+        self.body = tk.Frame(self, bg=_parent_bg(parent), height=0)
+        self.body.pack_propagate(False)
+
+    @property
+    def is_open(self):
+        return self._open
+
+    def finish(self):
+        self._full = sum(c.winfo_reqheight() + 2
+                         for c in self.body.winfo_children()) + 2
+        self.header.set_open(self._open)
+        if self._open:
+            self._height = float(self._full)
+            self.body.configure(height=self._full)
+            self.body.pack(fill="x")
+        else:
+            self._height = 0.0
+            self.body.configure(height=0)
+
+    def toggle(self):
+        self.set_open(not self._open)
+
+    def set_open(self, open_, animate=True):
+        open_ = bool(open_)
+        if open_ == self._open:
+            return
+        self._open = open_
+        self.header.set_open(open_)
+        if self.on_toggle is not None:
+            self.on_toggle()
+        if not animate:
+            if self._anim_job is not None:
+                try:
+                    self.after_cancel(self._anim_job)
+                except Exception:
+                    pass
+                self._anim_job = None
+            if open_:
+                self._height = float(self._full)
+                self.body.configure(height=self._full)
+                if not self.body.winfo_manager():
+                    self.body.pack(fill="x")
+            else:
+                self._height = 0.0
+                self.body.configure(height=0)
+                self.body.pack_forget()
+            return
+        self._animate(self._full if open_ else 0)
+
+    def _animate(self, target):
+        if self._anim_job is not None:
+            try:
+                self.after_cancel(self._anim_job)
+            except Exception:
+                pass
+            self._anim_job = None
+        start = float(self._height)
+        if target > 0 and not self.body.winfo_manager():
+            self.body.configure(height=0)
+            self.body.pack(fill="x")
+        steps = 7
+
+        def step(i):
+            self._anim_job = None
+            try:
+                t = i / steps
+                ease = 1.0 - (1.0 - t) ** 3
+                self._height = start + (target - start) * ease
+                self.body.configure(height=max(0, int(round(self._height))))
+                if i < steps:
+                    self._anim_job = self.after(14, lambda: step(i + 1))
+                elif target <= 0:
+                    self._height = 0.0
+                    self.body.pack_forget()
+                    self.body.configure(height=0)
+                else:
+                    self._height = float(target)
+            except tk.TclError:
+                pass
+
+        step(1)
 
 
 class Segmented(tk.Frame):
@@ -7239,6 +5830,10 @@ class GamePill(tk.Canvas):
         try:
             if not self.winfo_exists() or self.on:
                 return
+            if not _window_shown(self):
+                # В трее/свёрнуто пульс не нужен: не жжём CPU в фоне.
+                self._job = self.after(600, self._tick)
+                return
         except tk.TclError:
             return
         self._phase = (self._phase + 1) % self.PHASES
@@ -7458,6 +6053,18 @@ def _window_hwnd(win):
     return USER32.GetParent(win.winfo_id()) or win.winfo_id()
 
 
+def _window_shown(win):
+    """Окно реально видно на экране (не свёрнуто и не спрятано в трей)."""
+    try:
+        root = win.winfo_toplevel()
+        if root.state() in ("iconic", "withdrawn"):
+            return False
+        hwnd = USER32.GetParent(root.winfo_id()) or root.winfo_id()
+        return bool(USER32.IsWindowVisible(hwnd))
+    except Exception:
+        return True
+
+
 def dark_title_bar(win):
     """Тёмная тема DWM (Windows 10/11), чтобы при разворачивании не было белой вспышки."""
     try:
@@ -7510,6 +6117,34 @@ def native_window_drag(win):
         ctypes.windll.user32.SendMessageW(hwnd, 0x00A1, 2, 0)  # WM_NCLBUTTONDOWN, HTCAPTION
     except Exception:
         pass
+
+
+def _resized_geometry(x, y, w, h, dx, dy, direction, min_w, min_h, bounds=None):
+    """Новые (x, y, w, h) при потягивании за край/угол окна."""
+    right_edge, bottom_edge = x + w, y + h
+    if "e" in direction:
+        w = max(min_w, w + dx)
+    if "w" in direction:
+        w = max(min_w, w - dx)
+        x = right_edge - w
+    if "s" in direction:
+        h = max(min_h, h + dy)
+    if "n" in direction:
+        h = max(min_h, h - dy)
+        y = bottom_edge - h
+    if bounds:
+        left, top, right, bottom = bounds
+        if "e" in direction:
+            w = max(min_w, min(w, right - x))
+        if "w" in direction:
+            x = max(left, min(x, right_edge - min_w))
+            w = right_edge - x
+        if "s" in direction:
+            h = max(min_h, min(h, bottom - y))
+        if "n" in direction:
+            y = max(top, min(y, bottom_edge - min_h))
+            h = bottom_edge - y
+    return x, y, w, h
 
 
 _DRAG_WINDOWS = set()
@@ -7592,6 +6227,21 @@ def _focus_root_soon(root):
         pass
 
 
+def _bind_modal_outside(win, on_close):
+    def outside(event):
+        try:
+            if not win.winfo_exists():
+                return
+            x0, y0 = win.winfo_rootx(), win.winfo_rooty()
+            if not (x0 <= event.x_root < x0 + win.winfo_width()
+                    and y0 <= event.y_root < y0 + win.winfo_height()):
+                if callable(on_close):
+                    on_close()
+        except tk.TclError:
+            pass
+    win.bind("<ButtonPress-1>", outside, add="+")
+
+
 def close_modal(win, root=None):
     """Закрыть модальное окно: снять grab, уничтожить и вернуть фокус главному."""
     try:
@@ -7657,11 +6307,12 @@ def _icon_button(parent, text, command, bg=None, danger=False):
     return c
 
 
-def _titlebar_btn(parent, text, command, danger=False):
-    holder = tk.Frame(parent, bg=C_BG, width=44, height=TITLEBAR_HEIGHT,
+def _titlebar_btn(parent, text, command, danger=False, bg=None):
+    base = bg or C_BG
+    holder = tk.Frame(parent, bg=base, width=44, height=TITLEBAR_HEIGHT,
                       cursor="hand2")
     holder.pack_propagate(False)
-    label = tk.Label(holder, text=text, bg=C_BG, fg=C_MUTED,
+    label = tk.Label(holder, text=text, bg=base, fg=C_MUTED,
                      font=(F, 11, "bold"), cursor="hand2")
     label.place(relx=0.5, rely=0.5, anchor="center")
     hover_bg = C_RED if danger else C_CARD2
@@ -7669,7 +6320,7 @@ def _titlebar_btn(parent, text, command, danger=False):
     state = {"armed": False}
 
     def paint(on):
-        bg = hover_bg if on else C_BG
+        bg = hover_bg if on else base
         fg = hover_fg if on else C_MUTED
         try:
             holder.configure(bg=bg)
@@ -7703,22 +6354,27 @@ def _titlebar_btn(parent, text, command, danger=False):
 
 
 def build_titlebar(win, title, on_close=None, on_minimize=None, on_maximize=None,
-                   drag_handlers=None, on_drag_end=None):
+                   drag_handlers=None, on_drag_end=None, bg=None, separator=False):
     """Единая кастомная шапка 38 px: бейдж, название, кнопки, перетаскивание."""
-    bar = tk.Frame(win, bg=C_BG, height=TITLEBAR_HEIGHT)
+    base = bg or C_BG
+    bar = tk.Frame(win, bg=base, height=TITLEBAR_HEIGHT)
     bar.pack(side="top", fill="x")
     bar.pack_propagate(False)
-    badge = LogoMark(bar, bg=C_BG, size=20)
+    badge = LogoMark(bar, bg=base, size=20)
     badge.pack(side="left", padx=(12, 8), pady=9)
-    label = tk.Label(bar, text=title, bg=C_BG, fg=C_TEXT,
+    label = tk.Label(bar, text=title, bg=base, fg=C_TEXT,
                      font=(F, 11, "bold"))
     label.pack(side="left")
     if on_close is not None:
-        _titlebar_btn(bar, "✕", on_close, danger=True).pack(side="right", fill="y")
+        _titlebar_btn(bar, "✕", on_close, danger=True,
+                      bg=base).pack(side="right", fill="y")
     if on_maximize is not None:
-        _titlebar_btn(bar, "□", on_maximize).pack(side="right", fill="y")
+        _titlebar_btn(bar, "□", on_maximize, bg=base).pack(side="right", fill="y")
     if on_minimize is not None:
-        _titlebar_btn(bar, "—", on_minimize).pack(side="right", fill="y")
+        _titlebar_btn(bar, "—", on_minimize, bg=base).pack(side="right", fill="y")
+    if separator:
+        tk.Frame(bar, bg=C_LINE, height=1).place(
+            relx=0, rely=1.0, relwidth=1.0, anchor="sw")
     start, move, end = (drag_handlers if drag_handlers is not None
                         else window_drag_handlers(win, on_drag_end))
     for widget in (bar, badge, label):
@@ -7734,130 +6390,19 @@ def make_modal_window(parent, title, on_close, topmost=False):
     """Модальное окно без системной рамки: мини-шапка с перетаскиванием и ✕."""
     win = tk.Toplevel(parent)
     win.overrideredirect(True)
-    win.configure(bg=C_BG)
+    elevated = _theme_mix(C_BG, C_TEXT, 0.055)
+    border = _theme_mix(_theme_mix(C_LINE, C_TEXT, 0.35), C_ACCENT, 0.25)
+    win.configure(bg=elevated, highlightthickness=2,
+                  highlightbackground=border, highlightcolor=border)
     if topmost:
         win.attributes("-topmost", True)
     win.protocol("WM_DELETE_WINDOW", on_close)
     win.bind("<Escape>", lambda _e: on_close())
-    build_titlebar(win, title, on_close=on_close)
-    body = tk.Frame(win, bg=C_BG)
+    build_titlebar(win, title, on_close=on_close, bg=elevated, separator=True)
+    body = tk.Frame(win, bg=elevated)
     body.pack(fill="both", expand=True)
+    _bind_modal_outside(win, on_close)
     return win, body
-
-
-# ---------------------------------------------------------------- оверлей
-
-class ZonePreview:
-    """Подсвечивает зоны захвата поверх экрана: рамки + подписи, клики сквозь."""
-
-    # shortcut: одно окно на весь виртуальный экран — на мультимониторах Windows
-    # может обрезать его по основному экрану; разбивать на плитки, если станет мешать.
-
-    def __init__(self, app):
-        self.app = app
-        self._closed = False
-        self._job = None
-        vx = USER32.GetSystemMetrics(76)
-        vy = USER32.GetSystemMetrics(77)
-        self.vw = max(1, USER32.GetSystemMetrics(78))
-        self.vh = max(1, USER32.GetSystemMetrics(79))
-        self.vx, self.vy = vx, vy
-        w = self.win = tk.Toplevel(app.root)
-        w.withdraw()
-        w.title("Зоны захвата")
-        w.overrideredirect(True)
-        w.attributes("-topmost", True)
-        w.configure(bg=KEEP_OUT)
-        try:
-            w.wm_attributes("-transparentcolor", KEEP_OUT)
-        except tk.TclError:
-            pass
-        try:
-            w.attributes("-alpha", 0.95)
-        except tk.TclError:
-            pass
-        c = self.canvas = tk.Canvas(w, width=self.vw, height=self.vh,
-                                    bg=KEEP_OUT, highlightthickness=0,
-                                    bd=0)
-        c.pack(fill="both", expand=True)
-        self._draw_zones()
-        try:
-            w.geometry(f"{self.vw}x{self.vh}+{vx}+{vy}")
-            w.update_idletasks()
-            make_click_through(w)
-            exclude_from_capture(w)
-        except Exception:
-            pass
-
-    def _regions(self):
-        k = self.app.kassa
-        cash = parse_region(k.get_setting("ocr_cash", ""))
-        bank = parse_region(k.get_setting("ocr_bank", ""))
-        chat = parse_region(k.get_setting("ocr_chat", "")) or event_chat_region()
-        regions = [
-            ("Наличные", cash, C_GREEN),
-            ("Банк", bank, C_GREEN),
-            ("Полоса изменения (дельта)", money_strip_region(), "#EAB308"),
-            ("Сообщения", chat, "#3B82F6"),
-            ("Уведомления", event_notify_region(), "#3B82F6"),
-            ("Окно «Покупка товара»",
-             parse_region(k.get_setting("lot_card", ""))
-             or default_purchase_card_region(), C_ACCENT),
-            ("Кнопки оплаты", parse_region(k.get_setting("lot_zone", ""))
-             or default_purchase_buttons_region(), C_ACCENT),
-            ("Баланс планшета", parse_region(k.get_setting("lot_balance", ""))
-             or purchase_balance_region(), C_ACCENT),
-        ]
-        return regions
-    def _draw_zones(self):
-        c = self.canvas
-        c.delete("all")
-        ox, oy = self.vx, self.vy
-        for label, region, color in self._regions():
-            if not region:
-                continue
-            x, y, w, h = region
-            x0, y0 = x - ox, y - oy
-            c.create_rectangle(x0, y0, x0 + w, y0 + h, outline=color,
-                               width=2)
-            tx = max(4, min(self.vw - 200, x0 + 4))
-            ty = max(12, min(self.vh - 12, y0 + 12))
-            c.create_rectangle(tx - 3, ty - 9, tx + 8 + len(label) * 7,
-                               ty + 9, fill=color, outline="")
-            _canvas_text(c, tx + 4, ty, label, "#0A0A0E", 8, True, anchor="w")
-
-    def show(self, seconds=6):
-        if self._closed:
-            return
-        try:
-            self.win.deiconify()
-            self.win.lift()
-            self.win.attributes("-topmost", True)
-            make_click_through(self.win)
-            exclude_from_capture(self.win)
-        except tk.TclError:
-            return
-        if self._job is not None:
-            try:
-                self.win.after_cancel(self._job)
-            except Exception:
-                pass
-        self._job = self.win.after(int(max(0.5, seconds) * 1000), self.close)
-
-    def close(self):
-        if self._closed:
-            return
-        self._closed = True
-        self._job = None
-        try:
-            self.win.destroy()
-        except tk.TclError:
-            pass
-        try:
-            if getattr(self.app, "_zone_preview", None) is self:
-                self.app._zone_preview = None
-        except Exception:
-            pass
 
 
 OVERLAY_ELEMENTS = (
@@ -8064,7 +6609,7 @@ def _overlay_fit_text(font, text, max_width):
 def _overlay_values(app, in_game=False, sample=False):
     if sample:
         return {
-            "header": ("", "●  MAJESTIC KASSA"),
+            "header": ("", "●  MAJESTIC HELPER"),
             "cash": ("Наличные", "1 234 560 $"),
             "bank": ("Банк", "4 567 890 $"),
             "total": ("Всего", "5 802 450 $"),
@@ -8098,7 +6643,7 @@ def _overlay_values(app, in_game=False, sample=False):
         else:
             last = "—"
         vals = {
-            "header": ("", "●  MAJESTIC KASSA"),
+            "header": ("", "●  MAJESTIC HELPER"),
             "cash": ("Наличные", f"{fmt(cash)} $"),
             "bank": ("Банк", f"{fmt(bank)} $"),
             "total": ("Всего", f"{fmt(cash + bank)} $"),
@@ -8112,7 +6657,11 @@ def _overlay_values(app, in_game=False, sample=False):
     return vals
 
 
-def render_overlay_pil(app, cfg, in_game=False, sample=False, theme=None):
+_ALPHA_MASK_TABLE = [0] * 128 + [255] * 128
+
+
+def render_overlay_pil(app, cfg, in_game=False, sample=False, theme=None,
+                       vals=None):
     """Рисует мини-оверлей в 2x и уменьшает LANCZOS: RGBA + прозрачные углы."""
     _load_pil()
     if Image is None or ImageDraw is None or ImageFont is None:
@@ -8132,7 +6681,8 @@ def render_overlay_pil(app, cfg, in_game=False, sample=False, theme=None):
     if label_font is None or value_font is None or header_font is None:
         return None
     maxw = max(20 * scale, (W - 2 * int(cfg["padding"])) * scale)
-    vals = _overlay_values(app, in_game=in_game, sample=sample)
+    if vals is None:
+        vals = _overlay_values(app, in_game=in_game, sample=sample)
     items = []
     for key in cfg["order"]:
         if not cfg["enabled"].get(key, True) or key not in vals:
@@ -8210,8 +6760,7 @@ def render_overlay_pil(app, cfg, in_game=False, sample=False, theme=None):
     else:
         md.rectangle(box, fill=255)
     small = img.resize((W, H), _lanczos())
-    mask = mask.resize((W, H), _lanczos()).point(
-        lambda p: 255 if p >= 128 else 0)
+    mask = mask.resize((W, H), _lanczos()).point(_ALPHA_MASK_TABLE)
     base = Image.new("RGBA", (W, H), _rgb(KEEP_OUT) + (255,))
     comp = Image.alpha_composite(base, small).convert("RGB")
     out = Image.new("RGB", (W, H), _rgb(KEEP_OUT))
@@ -8287,6 +6836,7 @@ class Overlay:
     def apply_settings(self):
         k = self.app.kassa
         self.cfg = overlay_config_load(k)
+        self._render_key = None
         self._apply_composed(self._compose())
         self.only_game = k.get_setting("overlay_only_game", "1") == "1"
         self.set_opacity(int(k.get_setting("overlay_opacity", "85")) / 100)
@@ -8314,7 +6864,7 @@ class Overlay:
             self.canvas.config(cursor="fleur" if self.drag_enabled else "")
         except tk.TclError:
             pass
-        self.set_enabled(k.get_setting("overlay_on", "1") == "1")
+        self.set_enabled(k.get_setting("overlay_on", "0") == "1")
 
     def set_drag_enabled(self, on):
         self.drag_enabled = bool(on)
@@ -8436,6 +6986,9 @@ class Overlay:
     def set_enabled(self, on):
         self.enabled = bool(on)
         self._sync_visibility()
+        if self.enabled:
+            self._render_key = None
+            self.refresh()
 
     def visible(self):
         return bool(self.win.winfo_viewable())
@@ -8449,8 +7002,9 @@ class Overlay:
         except tk.TclError:
             return None
 
-    def _compose(self):
-        return render_overlay_pil(self.app, self.cfg, in_game=self.in_game)
+    def _compose(self, vals=None):
+        return render_overlay_pil(self.app, self.cfg, in_game=self.in_game,
+                                  vals=vals)
 
     def _apply_composed(self, img):
         if img is None:
@@ -8473,12 +7027,24 @@ class Overlay:
 
     def reload_style(self):
         self.cfg = overlay_config_load(self.app.kassa)
+        self._render_key = None
         self.refresh()
 
     def refresh(self):
         self._sync_visibility()
-        self._apply_composed(self._compose())
-
+        try:
+            visible = bool(self.win.winfo_viewable())
+        except tk.TclError:
+            return
+        if not visible:
+            self._render_key = None
+            return
+        vals = _overlay_values(self.app, in_game=self.in_game)
+        key = (repr(self.cfg), self.in_game, tuple(sorted(vals.items())))
+        if key == getattr(self, "_render_key", None):
+            return      # цифры и стиль те же — не перерисовываем PIL каждый тик
+        self._render_key = key
+        self._apply_composed(self._compose(vals))
 
 class OverlayPositionDialog:
     """Перетаскиваемый макет оверлея: «Сохранить позицию» / «Сбросить»."""
@@ -8511,7 +7077,7 @@ class OverlayPositionDialog:
         else:
             round_rect(c, 1, 1, self.W - 1, self.H - 1, 16, fill=C_CARD,
                        outline=C_LINE, width=1)
-            _canvas_text(c, 24, 24, "●  MAJESTIC KASSA", C_GREEN, 10, True,
+            _canvas_text(c, 24, 24, "●  MAJESTIC HELPER", C_GREEN, 10, True,
                          anchor="nw")
         self.coords_lbl = _canvas_text(c, self.W - 8, self.H - 6, "",
                                        C_DIM, 8, anchor="se")
@@ -8750,305 +7316,6 @@ class EditForm:
         close_modal(self.win, self.app.root)
 
 
-# ---------------------------------------------------------------- импорт покупок
-
-class ImportForm:
-    """Найденные на планшете покупки: галочки, счёт и запись."""
-
-    def __init__(self, app, rows, skipped=0):
-        self.app = app
-        self.rows = rows
-        self.picked = [True] * len(rows)
-        w, body = make_modal_window(app.root, "Импорт покупок", self.close,
-                                    topmost=True)
-        self.win = w
-        w.resizable(False, False)
-        outer, inner = card(body, 20)
-        outer.pack(fill="both", expand=True)
-        ttk.Label(inner, text="Импорт покупок с планшета", style="Card.TLabel",
-                  font=(F, 15, "bold")).pack(anchor="w")
-        note = f"Нашёл: {len(rows)}."
-        if skipped:
-            note += f" Уже было в истории: {skipped} — пропустил."
-        note += " Сними галочки с лишнего."
-        ttk.Label(inner, text=note, style="CardDim.TLabel").pack(
-            anchor="w", pady=(4, 2))
-        ttk.Label(inner, text="Баланс не изменится: эти покупки уже списаны в игре.",
-                  style="CardDim.TLabel").pack(anchor="w", pady=(0, 10))
-
-        # Сравнение покупок со средней ценой активного сервера из базы маркетплейса.
-        server = config_get("default_server_id", "RU1")
-        if server not in MARKET_SERVER_LABEL:
-            server = "RU1"
-        verdicts = []
-        for row in rows:
-            found = app.kassa.market_lookup(server, row["item"])
-            verdicts.append(market_verdict(
-                row["amount"], found["avg_price"] if found else 0))
-
-        box = tk.Frame(inner, bg=C_CARD)
-        box.pack(fill="both", expand=True)
-        self.tree = ttk.Treeview(box, columns=("pick", "date", "item", "amount", "cmp"),
-                                 show="headings", selectmode="none",
-                                 height=min(12, max(3, len(rows))))
-        self.tree.heading("pick", text="")
-        self.tree.heading("date", text="Когда", anchor="w")
-        self.tree.heading("item", text="Что куплено", anchor="w")
-        self.tree.heading("amount", text="Сумма", anchor="e")
-        self.tree.heading("cmp", text=f"К средней {MARKET_SERVER_LABEL.get(server, server)}",
-                          anchor="e")
-        self.tree.column("pick", width=36, anchor="center", stretch=False)
-        self.tree.column("date", width=90, anchor="w", stretch=False)
-        self.tree.column("item", width=240, anchor="w")
-        self.tree.column("amount", width=120, anchor="e")
-        self.tree.column("cmp", width=160, anchor="e")
-        self.tree.tag_configure("good", foreground=C_GREEN)
-        self.tree.tag_configure("bad", foreground=C_RED)
-        for index, row in enumerate(rows):
-            text, good = verdicts[index]
-            tag = "good" if good else ("bad" if good is False else "")
-            self.tree.insert("", "end", iid=str(index), tags=(tag,),
-                             values=("☑", row.get("date", "сегодня"),
-                                     row["item"], f"{fmt(row['amount'])} $", text))
-        scroll = ttk.Scrollbar(box, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=scroll.set)
-        self.tree.pack(side="left", fill="both", expand=True)
-        scroll.pack(side="right", fill="y")
-        self.tree.bind("<Button-1>", self._toggle)
-        ttk.Label(inner, text="Клик по галочке — убрать или вернуть покупку. "
-                              "Сравнение — со средней ценой сервера из базы цен.",
-                  style="CardDim.TLabel").pack(anchor="w", pady=(6, 0))
-
-        line = tk.Frame(inner, bg=C_CARD)
-        line.pack(fill="x", pady=(10, 0))
-        ttk.Label(line, text="Списать с", style="CardMuted.TLabel").pack(side="left")
-        self.account_var = tk.StringVar(
-            value="Наличные" if app.kassa.get_setting("import_account") == "cash"
-            else "Банк")
-        Select(line, self.account_var, ("Банк", "Наличные"), width=132,
-               height=34, bg=C_CARD).pack(side="left", padx=(8, 16))
-        tk.Label(line, text="Категории: Предметы / Транспорт / Дома… — по базе цен",
-                 bg=C_CARD, fg=C_MUTED, font=(F, 11)).pack(side="left")
-
-        self.summary = tk.Label(inner, text="", bg=C_CARD, fg=C_TEXT,
-                                font=(F, 12, "bold"), anchor="w")
-        self.summary.pack(fill="x", pady=(10, 0))
-        bf = tk.Frame(inner, bg=C_CARD)
-        bf.pack(fill="x", pady=(10, 0))
-        self.save_btn = RButton(bf, text="Записать", style="Accent.TButton",
-                                   command=self.save)
-        self.save_btn.pack(side="right")
-        RButton(bf, text="Отмена", command=self.close).pack(
-            side="right", padx=(0, 8))
-        RButton(bf, text="Выбрать область заново", style="Ghost.TButton",
-                   command=self.rescan).pack(side="left")
-        w.bind("<Escape>", lambda e: self.close())
-        self._refresh()
-        OpForm._center(w)
-        apply_dark_window_style(w, appwindow=False)
-        w.grab_set()
-        w.focus_force()
-
-    def _selected(self):
-        return [row for row, on in zip(self.rows, self.picked) if on]
-
-    def _refresh(self):
-        picked = self._selected()
-        total = sum(row["amount"] for row in picked)
-        self.summary.config(
-            text=f"Выбрано: {len(picked)} на {fmt(total)} $")
-        self.save_btn.config(text=f"Записать {len(picked)}",
-                             state="normal" if picked else "disabled")
-
-    def _toggle(self, event):
-        if (self.tree.identify_region(event.x, event.y) != "cell"
-                or self.tree.identify_column(event.x) != "#1"):
-            return
-        iid = self.tree.identify_row(event.y)
-        if not iid:
-            return
-        index = int(iid)
-        self.picked[index] = not self.picked[index]
-        self.tree.set(iid, "pick", "☑" if self.picked[index] else "☐")
-        self._refresh()
-        return "break"
-
-    def save(self):
-        picked = self._selected()
-        if not picked:
-            return
-        account = "cash" if self.account_var.get() == "Наличные" else "bank"
-        self.app.kassa.set_setting("import_account", account)
-        count = self.app.kassa.import_purchases(picked, account)
-        # Импортированные покупки часто из прошлых дней — показываем всю историю,
-        # иначе фильтр «Сегодня» создаст впечатление, что запись не сработала.
-        self.app.main.show_page("logs")   # ленивая сборка вкладки «История»
-        if hasattr(self.app.main, "range_var"):
-            self.app.main.range_var.set(RANGES[2])
-        self.app.after_change()
-        self.close()
-        self.app.toast(f"Записал покупок: {count}. Они в «Истории» с пометкой «импорт».",
-                       C_GREEN)
-
-    def rescan(self):
-        self.close()
-        self.app.pick_import_region()
-
-    def close(self):
-        close_modal(self.win, self.app.root)
-
-
-# ---------------------------------------------------------------- выбор области
-
-def monitor_rects():
-    """Прямоугольники (x, y, w, h) всех мониторов в координатах рабочего стола."""
-    rects = []
-    proc = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HMONITOR, wintypes.HDC,
-                              ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
-
-    def each(hmon, hdc, rect, lparam):
-        r = rect.contents
-        rects.append((r.left, r.top, r.right - r.left, r.bottom - r.top))
-        return True
-
-    try:
-        USER32.EnumDisplayMonitors(0, 0, proc(each), 0)
-    except Exception:
-        rects = []
-    if not rects:
-        vx, vy = USER32.GetSystemMetrics(76), USER32.GetSystemMetrics(77)
-        vw, vh = USER32.GetSystemMetrics(78), USER32.GetSystemMetrics(79)
-        rects = [(vx, vy, vw, vh)]
-    return rects
-
-
-def split_rect(rect, max_w, max_h):
-    """Режет прямоугольник на куски не больше max_w x max_h: Windows не даёт
-    окну быть больше основного экрана и молча обрезает его."""
-    x, y, w, h = rect
-    cols = max(1, math.ceil(w / max_w))
-    rows = max(1, math.ceil(h / max_h))
-    tiles = []
-    for row in range(rows):
-        y0 = y + row * h // rows
-        y1 = y + (row + 1) * h // rows
-        for col in range(cols):
-            x0 = x + col * w // cols
-            x1 = x + (col + 1) * w // cols
-            tiles.append((x0, y0, x1 - x0, y1 - y0))
-    return tiles
-
-
-def screen_tiles():
-    mw = max(1, USER32.GetSystemMetrics(0))
-    mh = max(1, USER32.GetSystemMetrics(1))
-    tiles = []
-    for rect in monitor_rects():
-        tiles.extend(split_rect(rect, mw, mh))
-    return tiles
-
-
-class RegionPicker:
-    """Затемняет все мониторы и даёт мышкой выделить область на любом из них."""
-
-    def __init__(self, app, on_done, hint="Обведи мышкой цифры баланса · Esc — отмена"):
-        self.on_done = on_done
-        self.start = None
-        self.rect = None
-        self.drag_canvas = None
-        self.drag_origin = (0, 0)
-        self.done = False
-        self.root = app.root
-        self.wins = []
-        parent = self.root
-
-        def off(v):
-            # Tk понимает «-836» как отсчёт от правого/нижнего края; «+-836» — это координата -836.
-            return f"+{v}" if v >= 0 else f"+-{abs(v)}"
-
-        mw, mh = USER32.GetSystemMetrics(0), USER32.GetSystemMetrics(1)
-        hint_x, hint_y = mw // 2, 40
-        focus_win = None
-        for x, y, w, h in screen_tiles():
-            win = tk.Toplevel(parent)
-            win.overrideredirect(True)
-            win.attributes("-topmost", True)
-            win.attributes("-alpha", 0.35)
-            win.configure(bg="#000000")
-            win.geometry(f"{w}x{h}{off(x)}{off(y)}")
-            canvas = tk.Canvas(win, bg="#000000", highlightthickness=0,
-                               cursor="crosshair")
-            canvas.pack(fill="both", expand=True)
-            if x <= hint_x < x + w and y <= hint_y < y + h:
-                _canvas_text(canvas, hint_x - x, hint_y - y, hint, "#ffffff", 15, True)
-            if x <= mw // 2 < x + w and y <= mh // 2 < y + h:
-                focus_win = win
-            canvas.bind("<ButtonPress-1>",
-                        lambda e, c=canvas, ox=x, oy=y, wn=win:
-                        self._press(e, c, ox, oy, wn))
-            canvas.bind("<B1-Motion>",
-                        lambda e, c=canvas, ox=x, oy=y: self._drag(e, c, ox, oy))
-            canvas.bind("<ButtonRelease-1>",
-                        lambda e, c=canvas, ox=x, oy=y: self._release(e, c, ox, oy))
-            win.bind("<Escape>", lambda e: self._finish(None))
-            win.protocol("WM_DELETE_WINDOW", lambda: self._finish(None))
-            self.wins.append((win, canvas))
-        for win, _ in self.wins:
-            win.lift()
-        focus_win = focus_win or (self.wins[0][0] if self.wins else None)
-        if focus_win:
-            focus_win.focus_force()
-            self.focus_job = self.root.after(80, lambda: self._refocus(focus_win))
-
-    def _refocus(self, win):
-        if not self.done:
-            try:
-                win.focus_force()
-            except tk.TclError:
-                pass
-
-    def _finish(self, region):
-        if self.done:
-            return
-        self.done = True
-        try:
-            self.root.after_cancel(self.focus_job)
-        except Exception:
-            pass
-        for win, _ in self.wins:
-            try:
-                win.destroy()
-            except tk.TclError:
-                pass
-        self.on_done(region)
-
-    def _press(self, event, canvas, ox, oy, win):
-        try:
-            win.focus_force()
-        except tk.TclError:
-            pass
-        self.start = (ox + event.x, oy + event.y)
-        self.drag_canvas = canvas
-        self.drag_origin = (ox, oy)
-        self.rect = canvas.create_rectangle(event.x, event.y, event.x, event.y,
-                                            outline=C_ACCENT, width=2)
-
-    def _drag(self, event, canvas, ox, oy):
-        if self.start and self.rect and canvas is self.drag_canvas:
-            canvas.coords(self.rect, self.start[0] - ox, self.start[1] - oy,
-                          event.x, event.y)
-
-    def _release(self, event, canvas, ox, oy):
-        if not self.start or canvas is not self.drag_canvas:
-            return
-        x1, y1 = self.start
-        x2, y2 = ox + event.x, oy + event.y
-        left, top = min(x1, x2), min(y1, y2)
-        width, height = abs(x2 - x1), abs(y2 - y1)
-        if width > 8 and height > 8:
-            self._finish((left, top, width, height))
-        else:
-            self._finish(None)
 
 
 # ---------------------------------------------------------------- прокрутка
@@ -9083,7 +7350,7 @@ def _scroll_wheel_dispatch(event):
 
 
 class ScrollFrame(tk.Frame):
-    def __init__(self, parent, bg=None):
+    def __init__(self, parent, bg=None, show_scroll=True):
         bg = bg or C_BG
         super().__init__(parent, bg=bg)
         self.canvas = tk.Canvas(self, highlightthickness=0, bg=bg)
@@ -9097,7 +7364,8 @@ class ScrollFrame(tk.Frame):
             self.window, width=e.width))
         self.canvas.configure(yscrollcommand=self.scroll.set)
         self.canvas.pack(side="left", fill="both", expand=True)
-        self.scroll.pack(side="right", fill="y")
+        if show_scroll:
+            self.scroll.pack(side="right", fill="y")
         try:
             root = self.winfo_toplevel()
             if not getattr(root, "_scroll_wheel_bound", False):
@@ -9116,23 +7384,260 @@ class ScrollFrame(tk.Frame):
             pass
 
 
+def _stack_on_narrow(container, groups, breakpoint):
+    """Группы виджетов в один ряд на широком окне и столбиком на узком.
+
+    groups: [(widget, opts_wide, opts_narrow), ...]; все виджеты уже упакованы
+    в container по opts_wide.
+    """
+    state = {"narrow": None}
+
+    def apply(narrow):
+        for widget, _wide, _narrow in groups:
+            widget.pack_forget()
+        for widget, wide, narrow_opts in groups:
+            widget.pack(**(narrow_opts if narrow else wide))
+
+    def on_configure(event):
+        narrow = event.width < breakpoint
+        if narrow == state["narrow"]:
+            return
+        state["narrow"] = narrow
+        apply(narrow)
+
+    container.bind("<Configure>", on_configure, add="+")
+
+
 # ---------------------------------------------------------------- главное окно
 
-NAV = (("home", "Главная"), ("logs", "История"), ("stats", "Статистика"),
-       ("online", "Онлайн"), ("market", "Цены маркетплейса"),
-       ("theme", "Оформление"),
-       ("settings", "Настройки"), ("help", "Помощь"))
-PAGE_TITLES = {"market": "Анализ цен маркетплейса"}
+NAV_GROUPS = (
+    ("fin", "ФИНАНСЫ", True, (
+        ("home", "Обзор", "home"),
+        ("logs", "Операции", "history"),
+        ("stats", "Аналитика", "bar-chart"),
+        ("online", "Мониторинг", "activity"),
+        ("assets", "Имущество", "briefcase"),
+    )),
+    ("inst", "ИНСТРУМЕНТЫ", True, (
+        ("calc", "Калькулятор", "calculator"),
+        ("tools", "Таймеры", "timer"),
+    )),
+    ("kb", "БАЗА ЗНАНИЙ", True, (
+        ("guide:jobs", "Таблица работ", "person"),
+        ("guide:recipes", "Таблица готовки", "utensils"),
+        ("guide:crafts", "Таблица крафтов", "wrench"),
+        ("guide:laws", "Законы и RP", "scales"),
+        ("fletcher:minmax", "MIN & MAX цен", "arrows"),
+        ("fletcher:robbery", "Таблица ограблений", "mask"),
+        ("fletcher:weapons", "Таблица оружия", "target"),
+        ("fletcher:skills", "Таблица навыков", "zap"),
+    )),
+    ("trade", "ТОРГОВЛЯ", False, (
+        ("market", "Маркетплейс", "shopping-bag"),
+    )),
+    ("sys", "СИСТЕМА", False, (
+        ("theme", "Тема", "palette"),
+        ("settings", "Настройки", "settings"),
+        ("help", "Справка", "help-circle"),
+    )),
+)
+NAV = tuple((key, label)
+            for _gid, _title, _default, items in NAV_GROUPS
+            for key, label, _icon in items)
+
+
+def _bp_available():
+    """Сезонный калькулятор зимнего пропуска необязателен: скрыт без модуля/seed."""
+    try:
+        import bp_helper
+        return bp_helper.is_available()
+    except Exception:
+        return False
+
+
+ASSET_KINDS = (("vehicle", "Транспорт"), ("realty", "Недвижимость"),
+               ("business", "Бизнес"), ("other", "Другое"))
+ASSET_KIND_LABEL = dict(ASSET_KINDS)
+PAGE_TITLES = {"market": "Анализ цен маркетплейса",
+               "fletcher": "Справочник рынка",
+               "guide:laws": "Таблица законов и RP",
+               "fletcher:minmax": "Таблица MIN & MAX цен",
+               "bp": "Калькулятор Зимнего пропуска"}
 PAGE_HINTS = {
     "home": "Баланс, итоги дня и быстрая запись операции",
     "logs": "Все доходы и расходы — можно искать и править",
     "stats": "Куда уходят и откуда приходят деньги",
     "online": "Сколько времени ты в игре — по дням и часам",
+    "assets": "Транспорт, недвижимость и бизнесы — в общем капитале",
+    "calc": "Флип по ценам рынка, окупаемость бизнеса и себестоимость крафта",
+    "bp": "Опыт и распыление наград Зимнего пропуска 2027",
+    "tools": "Ежедневный чек-лист, таймеры кулдаунов и регулярные платежи",
+    "guide": "Работы, рецепты крафта, законы и шаблоны RP-отыгровок",
+    "fletcher": "Цены рынка MIN/MAX, ограбление домов, оружие и навыки персонажа",
     "market": "Средние цены маркетплейса по всем серверам Majestic RP",
     "theme": "Тема оформления: пресеты, RGB-цвета и предпросмотр",
-    "settings": "Оверлей, автозачёт и лимит расходов",
+    "settings": "Оверлей, лимит расходов и параметры запуска",
     "help": "Как всё устроено — простыми словами",
 }
+PAGE_HELP = {
+    "home": ("Обзор", (
+        "Обзор наличных, банковского счёта и итога за день.",
+        "Отслеживание финансовой цели и прогресса к ней.",
+        "Быстрая запись доходов и расходов с главной.",
+        "Запись операций поверх игры по Ctrl + Alt + M.",
+    )),
+    "logs": ("Операции", (
+        "Полный журнал всех доходов, расходов и переводов через банкомат.",
+        "Фильтры и поиск по предмету или категории.",
+        "Редактирование операций и сравнение цены покупки с рынком.",
+        "Выгрузка отчёта в CSV или Excel.",
+    )),
+    "stats": ("Аналитика", (
+        "Наглядная динамика доходов, расходов и чистого профита.",
+        "Разбивка по дням и категориям.",
+        "Помогает оценить самые выгодные занятия.",
+    )),
+    "online": ("Мониторинг", (
+        "Счётчик чистого активного времени в игре — без учёта АФК.",
+        "Статистика за сегодня, за последний час и за месяц.",
+        "Расчёт среднего заработка в час.",
+    )),
+    "market": ("Маркетплейс", (
+        "Живые цены и сравнение всех 19 серверов по API-ключу из ЛК majestic-rp.ru.",
+        "Каталог одежды и предметов с актуальными ценами ($/MC).",
+        "Допуск в гос. структуры с Wiki.",
+    )),
+    "assets": ("Имущество", (
+        "Транспорт, недвижимость, бизнесы и другое — что у тебя есть.",
+        "Стоимость активов входит в общий капитал на главной.",
+        "Стоимость можно обновлять вручную в любой момент.",
+    )),
+    "calc": ("Калькулятор", (
+        "Расчёт чистой прибыли с перепродажи (флипа) на маркетплейсе.",
+        "Цены покупки и продажи подставляются с рынка твоего сервера.",
+        "Калькулятор окупаемости бизнеса и себестоимости крафта.",
+    )),
+    "bp": ("Зимний пропуск", (
+        "Калькулятор опыта Зимнего пропуска 2027 по данным fletcher-wiki.ru.",
+        "Учитывает сервер, PayDay, задания, пряник и еженедельные задания.",
+        "Таблица распыления наград с выбором предметов и автораспылением.",
+        "Показывает итоговый уровень, остаток опыта и стоимость докупки.",
+    )),
+    "fletcher": ("Fletcher Wiki", (
+        "Мин/макс цены скупщиков и продавцов, добыча с ограбления домов.",
+        "Справочники оружия и навыков персонажа.",
+        "Цены можно править под выбранный сервер и профиль.",
+        "Кнопка «Сбросить по умолчанию» возвращает значения сайта.",
+    )),
+    "tools": ("Таймеры", (
+        "Ежедневный чек-лист активностей с автосбросом в 00:00.",
+        "Таймеры кулдаунов для работ, угона, контрактов и аренды.",
+        "Регулярные платежи: подписки, аренда, налоги и зарплата в один клик.",
+        "Звуковой сигнал по окончании таймера.",
+    )),
+    "guide": ("База знаний", (
+        "Таблица работ: ранги, бонусы и заработок с Majestic Premium или квестом ×2.",
+        "Готовка: состав блюд, себестоимость партии и профит по ценам рынка.",
+        "Крафты и постройки: смета ресурсов, выгода и запись в кассу.",
+        "Законы и штрафы, шаблоны RP-отыгровок с копированием в буфер.",
+    )),
+    "theme": ("Тема", (
+        "Выбор готовой темы оформления.",
+        "Настройка собственного цвета через цветовой круг с пипеткой.",
+        "Визуальный конструктор игрового мини-оверлея.",
+    )),
+    "settings": ("Настройки", (
+        "Управление профилями персонажей.",
+        "Резервное копирование базы данных.",
+        "Настройка горячих клавиш.",
+        "Полный сброс данных.",
+    )),
+}
+
+_INFO_ICON_CACHE = {}
+
+
+def _info_icon_photo(hover=False):
+    """Круглая иконка (i) 24x24: 2x PIL-рендер с LANCZOS и подсветкой."""
+    _load_pil()
+    if Image is None or ImageDraw is None or ImageTk is None:
+        return None
+    key = (bool(hover), C_CARD, C_LINE, C_MUTED, C_ACCENT, C_ON_ACCENT)
+    hit = _INFO_ICON_CACHE.get(key)
+    if hit is not None:
+        return hit
+    s = 2
+    size = 24 * s
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    if hover:
+        fill, outline, fg = C_ACCENT, C_ACCENT, C_ON_ACCENT
+    else:
+        fill, outline, fg = C_CARD, C_LINE, C_MUTED
+    d.ellipse((2 * s, 2 * s, size - 2 * s - 1, size - 2 * s - 1),
+              fill=_rgb(fill) + (255,), outline=_rgb(outline) + (255,),
+              width=s)
+    font = _ui_pil_font(15 * s, True)
+    if font is not None:
+        bb = d.textbbox((0, 0), "i", font=font)
+        tw, th = bb[2] - bb[0], bb[3] - bb[1]
+        d.text(((size - tw) / 2 - bb[0], (size - th) / 2 - bb[1]), "i",
+               font=font, fill=_rgb(fg) + (255,))
+    try:
+        photo = ImageTk.PhotoImage(img.resize((24, 24), _lanczos()))
+    except Exception:
+        return None
+    if len(_INFO_ICON_CACHE) > 32:
+        _INFO_ICON_CACHE.clear()
+    _INFO_ICON_CACHE[key] = photo
+    return photo
+
+
+class InfoIcon(tk.Canvas):
+    """Значок справки (i) 24x24: подсветка при наведении, клик — подсказка."""
+
+    def __init__(self, parent, command, bg=None):
+        self.command = command
+        self._bg = bg or _parent_bg(parent)
+        self._hover = False
+        self._normal = _info_icon_photo(False)
+        self._hover_photo = _info_icon_photo(True)
+        super().__init__(parent, width=24, height=24, bg=self._bg,
+                         highlightthickness=0, bd=0, cursor="hand2",
+                         takefocus=1)
+        self.bind("<Enter>", lambda _e: self._set_hover(True))
+        self.bind("<Leave>", lambda _e: self._set_hover(False))
+        self.bind("<Button-1>", self._click)
+        self.bind("<Return>", self._click)
+        self.bind("<space>", self._click)
+        self._draw()
+
+    def _set_hover(self, on):
+        if on != self._hover:
+            self._hover = on
+            self._draw()
+
+    def _click(self, _event=None):
+        if callable(self.command):
+            self.command()
+        return "break"
+
+    def _draw(self):
+        try:
+            self.delete("all")
+            photo = self._hover_photo if self._hover else self._normal
+            if photo is not None:
+                self._photo = photo
+                self.create_image(12, 12, image=photo)
+                return
+            fill = C_ACCENT if self._hover else C_CARD
+            outline = C_ACCENT if self._hover else C_LINE
+            fg = C_ON_ACCENT if self._hover else C_MUTED
+            self.create_oval(2, 2, 21, 21, fill=fill, outline=outline)
+            self.create_text(12, 11, text="i", fill=fg,
+                             font=(F, 11, "bold"))
+        except tk.TclError:
+            pass
 
 
 class WelcomeGuide:
@@ -9154,6 +7659,7 @@ class WelcomeGuide:
             pass
         w.protocol("WM_DELETE_WINDOW", self.close)
         w.bind("<Escape>", lambda _e: self.close())
+        _bind_modal_outside(w, self.close)
         self.win = w
         # Строим всё содержимое скрытым: без чёрного пустого прямоугольника.
         w.withdraw()
@@ -9175,7 +7681,7 @@ class WelcomeGuide:
         head.pack_propagate(False)
         badge = LogoMark(head, bg=C_HEAD, size=22)
         badge.pack(side="left", padx=(16, 10), pady=14)
-        title_lbl = tk.Label(head, text="Добро пожаловать в Majestic Kassa 4.2",
+        title_lbl = tk.Label(head, text="Добро пожаловать в Majestic Helper 5.0",
                              bg=C_HEAD, fg=C_TEXT, font=(F, 12, "bold"))
         title_lbl.pack(side="left")
         _icon_button(head, "✕", self.close, bg=C_HEAD, danger=True).pack(
@@ -9191,12 +7697,9 @@ class WelcomeGuide:
         RButton(footer, text="Всё понятно, начать работу!",
                 style="Accent.TButton", radius=16, command=self.close).pack(
             side="right")
-        RButton(footer, text="Перейти к настройке зон",
-                style="Ghost.TButton", radius=16,
-                command=self._go_zones).pack(side="right", padx=(0, 8))
         RButton(footer, text="Пропустить обучение",
                 style="Ghost.TButton", radius=16,
-                command=self._skip).pack(side="left")
+                command=self.close).pack(side="left")
 
         scroll = ScrollFrame(body, bg=C_CARD)
         scroll.pack(fill="both", expand=True, padx=(22, 12), pady=(10, 0))
@@ -9234,50 +7737,35 @@ class WelcomeGuide:
         tk.Label(srow, text="нажмите, чтобы выбрать город", bg=C_CARD,
                  fg=C_DIM, font=(F, 10)).pack(side="left", padx=(10, 0))
 
-        # Шаг 2. Режим игры и зоны
+        # Шаг 2. Ручной учёт и профили
         c2, b2 = card(box, 16, radius=16)
         c2.pack(fill="x", pady=(0, 10))
-        heading(b2, "ШАГ 2. РЕЖИМ ЭКРАНА В GTA V И ЗОНЫ ЗАХВАТА")
-        para(b2, "Обязательно включите в настройках GTA V режим экрана "
-                 "«Оконный без рамки». В полноэкранном режиме Windows "
-                 "блокирует захват картинки поверх игры.", fg=C_AMBER,
-             bold=True)
-        para(b2, "Для разрешения 1920x1080 зоны уже выставлены: баланс — "
-                 "слева снизу, окно покупки маркетплейса — по центру.")
-        para(b2, "Для других мониторов (2K / UltraWide) нажмите «Настройки» → "
-                 "«Автонастройка зон по экрану» — предварительно откройте в "
-                 "игре окно покупки на маркетплейсе. Либо выделите зоны "
-                 "рамкой вручную и проверьте кнопкой «Тест распознавания».")
-        wrow = tk.Frame(b2, bg=C_CARD)
-        wrow.pack(anchor="w", pady=(2, 6))
-        RButton(wrow, text="Запустить мастер калибровки", small=True,
-                style="Accent.TButton", radius=16,
-                command=self._open_wizard).pack(side="left")
-        RButton(wrow, text="Показать зоны на экране", small=True,
-                style="Ghost.TButton", radius=16,
-                command=lambda: self.app.show_zone_preview(6)).pack(
-            side="left", padx=(8, 0))
-        para(b2, "Если у тебя модификации HUD (Redux) и всплывающая дельта "
-                 "вырезана — включи в Настройках «Резервный поллинг баланса»: "
-                 "программа будет замечать смену чисел на экране без вспышки.",
-             fg=C_DIM)
+        heading(b2, "ШАГ 2. РУЧНОЙ УЧЁТ ФИНАНСОВ И ПРОФИЛИ")
+        para(b2, "Деньги записываешь ты сам: форма на главной или "
+                 "Ctrl + Alt + M прямо в игре. Укажи сумму, доход или "
+                 "расход, счёт (наличные / банк) и что это было — "
+                 "программа сама пересчитает баланс и соберёт статистику.")
+        para(b2, "Всё хранится в локальной базе на твоём компьютере. "
+                 "Можно вести несколько профилей — например, отдельно "
+                 "для разных персонажей: профили переключаются в шапке "
+                 "окна, у каждого своя история и свой баланс.")
 
-        # Шаг 3. API-ключ
+        # Шаг 3. Живые цены маркетплейса и каталог Wiki
         c3, b3 = card(box, 16, radius=16)
         c3.pack(fill="x", pady=(0, 10))
-        heading(b3, "ШАГ 3. API-КЛЮЧ МАРКЕТПЛЕЙСА (ЖИВЫЕ ЦЕНЫ)")
+        heading(b3, "ШАГ 3. ЖИВЫЕ ЦЕНЫ МАРКЕТПЛЕЙСА И КАТАЛОГ WIKI")
         para(b3, "Личный кабинет majestic-rp.ru → раздел API → скопировать "
-                 "ключ → вставить в поле ниже и нажать «Сохранить». Без ключа "
-                 "учёт денег и история работают как обычно.")
-        para(b3, "Цены с Wiki (каталог одежды и предметов) подтягиваются "
-                 "кнопкой «Обновить фото-каталог» на вкладке «Цены "
-                 "маркетплейса» — API-ключ для этого не нужен.")
+                 "ключ → вставить в поле ниже и нажать «Сохранить ключ». "
+                 "Без ключа учёт денег и история работают как обычно.")
+        para(b3, "Каталог одежды и предметов с Wiki уже лежит в стартовом "
+                 "снимке и обновляется кнопкой «Обновить фото-каталог» на "
+                 "вкладке «Цены маркетплейса» — API-ключ для этого не нужен.")
         krow = tk.Frame(b3, bg=C_CARD)
         krow.pack(anchor="w", pady=(4, 4))
         self.key_var = tk.StringVar(
             value=config_get("majestic_api_key", "") or "")
         self.key_entry = ttk.Entry(krow, textvariable=self.key_var, width=38,
-                                    show="•")
+                                   show="•")
         self.key_entry.pack(side="left")
         self.key_entry.bind("<Return>", self._save_key)
         RButton(krow, text="Сохранить ключ", small=True,
@@ -9289,31 +7777,35 @@ class WelcomeGuide:
             font=(F, 10), anchor="w")
         self.key_status.pack(anchor="w")
 
-        # Шаг 4. Управление, оверлей, безопасность
+        # Шаг 4. Горячие клавиши и оформление
         c4, b4 = card(box, 16, radius=16)
         c4.pack(fill="x", pady=(0, 4))
-        heading(b4, "ШАГ 4. ГОРЯЧИЕ КЛАВИШИ И МИНИ-ОВЕРЛЕЙ")
+        heading(b4, "ШАГ 4. БЫСТРЫЙ ДОСТУП И ОФОРМЛЕНИЕ")
+        para(b4, "Окно программы можно вызвать из игры горячей клавишей "
+                 "Ctrl + Alt + N, а операцию записать прямо в игре через "
+                 "Ctrl + Alt + M.")
+        tk.Label(b4, text="ГОРЯЧИЕ КЛАВИШИ", bg=C_CARD, fg=C_DIM,
+                 font=(F, 10, "bold")).pack(anchor="w", pady=(8, 2))
         for hotkey, action in (
-                ("Ctrl + Alt + N", "свернуть / развернуть окно программы"),
-                ("F8", "быстрый импорт истории покупок")):
+                ("Ctrl + Alt + N", "открыть окно программы"),
+                ("Ctrl + Alt + M", "быстро записать операцию"),
+                ("Ctrl + Alt + H", "скрыть или показать оверлей в игре")):
             line = tk.Frame(b4, bg=C_CARD)
             line.pack(fill="x", pady=1)
             tk.Label(line, text=hotkey, bg=C_CARD, fg=C_TEXT,
                      font=(F, 11, "bold")).pack(side="left")
             tk.Label(line, text=" — " + action, bg=C_CARD, fg=C_MUTED,
                      font=(F, 11)).pack(side="left")
-        para(b4, "Мини-оверлей закреплён от случайных сдвигов в игре, "
-                 "чтобы его нельзя было случайно перетащить мышкой. При "
-                 "желании включается и его перетаскивание — в «Настройках».")
-        para(b4, "После мастера калибровки проверь себя: «Тест распознавания» "
-                 "в настройках покажет, что программа читает, а «Показать зоны "
-                 "на экране» — какие области она захватывает.")
+        para(b4, "Тема оформления: во вкладке «Оформление» выбери готовый "
+                 "пресет (Majestic, графитовый или светлый) или настрой свои "
+                 "цвета. Мини-оверлей поверх игры по умолчанию выключен — "
+                 "его можно включить во вкладке «Настройки».", fg=C_MUTED)
         plate = tk.Frame(b4, bg=C_CARD2, highlightbackground=C_LINE,
                          highlightthickness=1)
-        plate.pack(fill="x", pady=(6, 0))
-        tk.Label(plate, text="Безопасно для аккаунта: программа работает "
-                             "только с изображением экрана и публичным API, "
-                             "не вмешивается в GTA5.exe",
+        plate.pack(fill="x", pady=(8, 0))
+        tk.Label(plate, text="Безопасно для аккаунта: программа не читает "
+                             "память игры, не ставит драйверы и не "
+                             "вмешивается в GTA5.exe",
                  bg=C_CARD2, fg=C_GREEN, font=(F, 11, "bold"),
                  justify="left", anchor="w", wraplength=640).pack(
             anchor="w", padx=12, pady=10)
@@ -9371,6 +7863,8 @@ class WelcomeGuide:
                 main.market_server_var.set(MARKET_SERVER_LABEL[code])
             if getattr(main, "current_page", "") == "market":
                 main._market_load()
+            if hasattr(main, "_update_side_card"):
+                main._update_side_card()
         except Exception:
             pass
 
@@ -9393,20 +7887,7 @@ class WelcomeGuide:
             fg=C_GREEN if has_key else C_DIM)
         return "break"
 
-    def _go_zones(self):
-        self._close(open_zones=True)
-
-    def _open_wizard(self):
-        self._skip()
-        self.app.open_calibration_wizard()
-
-    def _skip(self):
-        self._close(open_zones=False)
-
     def close(self):
-        self._close(open_zones=False)
-
-    def _close(self, open_zones=False):
         if self._closed:
             return
         self._closed = True
@@ -9418,430 +7899,6 @@ class WelcomeGuide:
         if getattr(main, "welcome_guide", None) is self:
             main.welcome_guide = None
         close_modal(self.win, main.app.root)
-        if open_zones:
-            try:
-                main.show_lot_zone_settings()
-            except Exception:
-                pass
-
-
-class CalibrationWizard:
-    """Мастер калибровки: баланс -> планшет -> проверка. Модальная карточка, 3 шага."""
-
-    W, H = 680, 560
-
-    def __init__(self, app):
-        self.app = app
-        self._closed = False
-        self.step = 0
-        self.money = (None, None)
-        self.money_boxes = {}
-        self.money_manual = False
-        self.zones = None
-        root = app.root
-        w = tk.Toplevel(root)
-        w.overrideredirect(True)
-        w.configure(bg=KEEP_OUT)
-        try:
-            w.wm_attributes("-transparentcolor", KEEP_OUT)
-        except tk.TclError:
-            pass
-        w.protocol("WM_DELETE_WINDOW", self.close)
-        w.bind("<Escape>", lambda _e: self.close())
-        self.win = w
-        w.withdraw()
-        w.resizable(False, False)
-        holder = tk.Frame(w, bg=KEEP_OUT)
-        holder.pack(fill="both", expand=True)
-        outer, body = card(holder, pad=0, radius=16, outline=C_ACCENT,
-                           outline_width=2)
-        outer.pack(fill="both", expand=True)
-
-        head = tk.Frame(body, bg=C_HEAD, height=48)
-        head.pack(side="top", fill="x")
-        head.pack_propagate(False)
-        LogoMark(head, bg=C_HEAD, size=20).pack(side="left", padx=(16, 10),
-                                                 pady=13)
-        title = tk.Label(head, text="Мастер калибровки", bg=C_HEAD, fg=C_TEXT,
-                         font=(F, 12, "bold"))
-        title.pack(side="left")
-        _icon_button(head, "✕", self.close, bg=C_HEAD, danger=True).pack(
-            side="right", padx=(0, 10), pady=9)
-        g_start, g_move, g_end = window_drag_handlers(w)
-        for widget in (head, title):
-            widget.bind("<ButtonPress-1>", g_start)
-            widget.bind("<B1-Motion>", g_move)
-            widget.bind("<ButtonRelease-1>", g_end)
-
-        footer = tk.Frame(body, bg=C_CARD)
-        footer.pack(side="bottom", fill="x", padx=22, pady=(10, 16))
-        self.next_btn = RButton(footer, text="Далее", style="Accent.TButton",
-                                radius=16, command=self._next)
-        self.next_btn.pack(side="right")
-        self.back_btn = RButton(footer, text="Назад", style="Ghost.TButton",
-                                radius=16, command=self._back)
-        self.back_btn.pack(side="right", padx=(0, 8))
-        RButton(footer, text="Пропустить", style="Ghost.TButton", radius=16,
-                command=self.close).pack(side="left")
-
-        self.step_lbl = tk.Label(body, text="", bg=C_CARD, fg=C_ACCENT,
-                                 font=(F, 10, "bold"), anchor="w")
-        self.step_lbl.pack(side="top", fill="x", padx=22, pady=(12, 0))
-        box = tk.Frame(body, bg=C_CARD)
-        box.pack(side="top", fill="both", expand=True, padx=22, pady=(8, 0))
-        self.steps = (self._build_balance(box), self._build_tablet(box),
-                      self._build_check(box))
-        self._show_step(0)
-
-        w.update_idletasks()
-        left, top, right, bottom = work_area()
-        gw, gh = min(self.W, right - left), min(self.H, bottom - top)
-        try:
-            root.update_idletasks()
-            rw, rh = root.winfo_width(), root.winfo_height()
-            if rw > 1 and rh > 1 and root.state() != "withdrawn":
-                gx = root.winfo_rootx() + (rw - gw) // 2
-                gy = root.winfo_rooty() + (rh - gh) // 2
-            else:
-                gx = left + (right - left - gw) // 2
-                gy = top + (bottom - top - gh) // 2
-        except tk.TclError:
-            gx = left + (right - left - gw) // 2
-            gy = top + (bottom - top - gh) // 2
-        gx = max(left, min(gx, right - gw))
-        gy = max(top, min(gy, bottom - gh))
-        w.geometry(f"{gw}x{gh}+{gx}+{gy}")
-        w.deiconify()
-        w.lift()
-        w.grab_set()
-        w.focus_force()
-
-    @staticmethod
-    def _para(parent, text, fg=C_MUTED):
-        tk.Label(parent, text=text, bg=C_CARD, fg=fg, font=(F, 11),
-                 justify="left", anchor="w", wraplength=560).pack(
-            anchor="w", fill="x", pady=(6, 0))
-
-    def _step_card(self, parent, title):
-        outer, inner = card(parent, 16, radius=16)
-        outer.pack(fill="both", expand=True)
-        SLabel(inner, text=title, bg=C_CARD, fg=C_ACCENT,
-               font=(F, 11, "bold")).pack(anchor="w")
-        return inner
-
-    def _build_balance(self, parent):
-        f = tk.Frame(parent, bg=C_CARD)
-        b = self._step_card(f, "ШАГ 1. БАЛАНС")
-        self._para(b, "Встань в игру так, чтобы в левом нижнем углу были видны "
-                      "наличные и банк.")
-        row = tk.Frame(b, bg=C_CARD)
-        row.pack(anchor="w", pady=(10, 0))
-        RButton(row, text="Сканировать", style="Accent.TButton", radius=16,
-                command=self._scan_money).pack(side="left")
-        RButton(row, text="Верно", style="Ghost.TButton", radius=16,
-                command=self._save_money).pack(side="left", padx=(8, 0))
-        RButton(row, text="Обвести вручную", style="Ghost.TButton", radius=16,
-                command=self._pick_money).pack(side="left", padx=(8, 0))
-        RButton(row, text="Показать зоны", style="Ghost.TButton", radius=16,
-                command=self._show_zones).pack(side="left", padx=(8, 0))
-        self.money_status = SLabel(
-            b, text="Нажми «Сканировать» — посмотрю экран.", bg=C_CARD,
-            fg=C_MUTED, font=(F, 11), wraplength=560, justify="left",
-            anchor="w")
-        self.money_status.pack(anchor="w", fill="x", pady=(10, 0))
-        self._para(b, "Если цифры не нашлись — включи в GTA режим «Оконный без "
-                      "рамки» или обведи области вручную: сначала наличные, "
-                      "потом банк.", fg=C_DIM)
-        return f
-
-    def _build_tablet(self, parent):
-        f = tk.Frame(parent, bg=C_CARD)
-        b = self._step_card(f, "ШАГ 2. ПЛАНШЕТ")
-        self._para(b, "Открой планшет → Маркетплейс → любой лот → окно «Покупка "
-                      "товара».")
-        row = tk.Frame(b, bg=C_CARD)
-        row.pack(anchor="w", pady=(10, 0))
-        RButton(row, text="Сканировать", style="Accent.TButton", radius=16,
-                command=self._scan_zones).pack(side="left")
-        RButton(row, text="Верно", style="Ghost.TButton", radius=16,
-                command=self._save_zones).pack(side="left", padx=(8, 0))
-        RButton(row, text="Показать зоны", style="Ghost.TButton", radius=16,
-                command=self._show_zones).pack(side="left", padx=(8, 0))
-        self.zones_status = SLabel(
-            b, text="Нажми «Сканировать» — найду окно покупки и кнопки оплаты.",
-            bg=C_CARD, fg=C_MUTED, font=(F, 11), wraplength=560, justify="left",
-            anchor="w")
-        self.zones_status.pack(anchor="w", fill="x", pady=(10, 0))
-        self._para(b, "Если окно не нашлось — проверь, что оно открыто поверх "
-                      "игры, и нажми «Сканировать» ещё раз.", fg=C_DIM)
-        return f
-
-    def _build_check(self, parent):
-        f = tk.Frame(parent, bg=C_CARD)
-        b = self._step_card(f, "ШАГ 3. ПРОВЕРКА")
-        self._para(b, "Купи предмет за $1 или дождись прихода денег, затем нажми "
-                      "«Проверить учёт».")
-        row = tk.Frame(b, bg=C_CARD)
-        row.pack(anchor="w", pady=(10, 0))
-        RButton(row, text="Проверить учёт", style="Accent.TButton", radius=16,
-                command=self._check).pack(side="left")
-        RButton(row, text="Показать зоны", style="Ghost.TButton", radius=16,
-                command=self._show_zones).pack(side="left", padx=(8, 0))
-        self.check_status = SLabel(
-            b, text="", bg=C_CARD, fg=C_MUTED, font=(F, 11), wraplength=560,
-            justify="left", anchor="w")
-        self.check_status.pack(anchor="w", fill="x", pady=(10, 0))
-        self.poll_btn = RButton(
-            b, text="Включить резервный поллинг", style="Ghost.TButton",
-            radius=16, command=self._enable_poll)
-        return f
-
-    def _show_step(self, index):
-        for idx, frame in enumerate(self.steps):
-            if idx == index:
-                frame.pack(fill="both", expand=True)
-            else:
-                frame.pack_forget()
-        self.step = index
-        self.step_lbl.config(text=(
-            "ШАГ 1 ИЗ 3 · БАЛАНС", "ШАГ 2 ИЗ 3 · ПЛАНШЕТ",
-            "ШАГ 3 ИЗ 3 · ПРОВЕРКА")[index])
-        self.back_btn.config(state="normal" if index > 0 else "disabled")
-        self.next_btn.config(text="Далее" if index < 2 else "Готово")
-
-    def _next(self):
-        if self.step < 2:
-            self._show_step(self.step + 1)
-        else:
-            self.close()
-
-    def _back(self):
-        if self.step > 0:
-            self._show_step(self.step - 1)
-
-    def _show_zones(self):
-        self.app.show_zone_preview(6)
-
-    def _hide_then(self, fn):
-        """Прячем мастер на время снимка экрана, чтобы он не попал в OCR."""
-        try:
-            self.win.withdraw()
-        except tk.TclError:
-            pass
-        try:
-            self.win.after(300, fn)
-        except tk.TclError:
-            pass
-
-    def _restore(self):
-        try:
-            self.win.deiconify()
-            self.win.lift()
-            self.win.attributes("-topmost", True)
-            self.win.update_idletasks()
-            self.win.grab_set()
-            self.win.focus_force()
-        except tk.TclError:
-            pass
-
-    def _scan_money(self):
-        self.money_manual = False
-        self.money_status.config(text="Смотрю левый нижний угол экрана…",
-                                 fg=C_MUTED)
-        self._hide_then(self.app.wizard_scan_money)
-
-    def _save_money(self):
-        if self.money_manual:
-            self.money_status.config(text="Области сохранены вручную ✓",
-                                     fg=C_GREEN)
-            self._show_step(1)
-            return
-        if not self.money_boxes:
-            self.money_status.config(
-                text="Сначала нажми «Сканировать» или обведи вручную.",
-                fg=C_AMBER)
-            return
-        self.app.remember_boxes(self.money_boxes)
-        self.money_status.config(text="Зоны баланса сохранены ✓", fg=C_GREEN)
-        self._show_step(1)
-
-    def _pick_money(self):
-        def bank_done(region):
-            if not region:
-                self._restore()
-                return
-            self.app.kassa.set_setting("ocr_bank", ",".join(map(str, region)))
-            self.app.kassa.set_setting("ocr_bank_auto", "0")
-            self.app.reset_ocr_state()
-            self.money_manual = True
-            self.money_status.config(text="Области сохранены вручную ✓",
-                                     fg=C_GREEN)
-            self._restore()
-
-        def cash_done(region):
-            if not region:
-                self._restore()
-                return
-            self.app.kassa.set_setting("ocr_cash", ",".join(map(str, region)))
-            self.app.kassa.set_setting("ocr_cash_auto", "0")
-            self.app.reset_ocr_state()
-            self.money_status.config(
-                text="Теперь обведи мышкой банк (карту) · Esc — отмена",
-                fg=C_MUTED)
-            RegionPicker(self.app, bank_done,
-                         "Теперь обведи мышкой банк (карту) · Esc — отмена")
-
-        self.money_status.config(
-            text="Обведи мышкой наличные (нал) · Esc — отмена", fg=C_MUTED)
-        try:
-            self.win.grab_release()
-            self.win.withdraw()
-        except tk.TclError:
-            pass
-        RegionPicker(self.app, cash_done,
-                     "Обведи мышкой наличные (нал) · Esc — отмена")
-
-    def _scan_zones(self):
-        if getattr(self.app, "zone_auto_busy", False):
-            self.zones_status.config(
-                text="Сканирование уже идёт — подожди пару секунд…",
-                fg=C_MUTED)
-            return
-        self.zones_status.config(text="Смотрю экран и ищу окно «Покупка товара»…",
-                                 fg=C_MUTED)
-        self._hide_then(self.app.wizard_scan_zones)
-
-    def _save_zones(self):
-        if self.zones is None:
-            self.zones_status.config(
-                text="Сначала нажми «Сканировать» — окно покупки должно быть "
-                     "открыто на экране.", fg=C_AMBER)
-            return
-        saved = []
-        for key, title in (("lot_card", "окно «Покупка товара»"),
-                           ("lot_zone", "кнопки оплаты"),
-                           ("lot_balance", "баланс планшета")):
-            region = self.zones.get(key)
-            if region:
-                self.app.kassa.set_setting(key, ",".join(map(str, region)))
-                saved.append(title)
-        self.app._sync_click_watcher()
-        try:
-            self.app.main._update_lot_labels()
-        except Exception:
-            pass
-        if saved:
-            self.zones_status.config(
-                text="Сохранено: " + ", ".join(saved) + " ✓", fg=C_GREEN)
-        else:
-            self.zones_status.config(
-                text="Зоны не найдены — оставлены стандартные.", fg=C_AMBER)
-        self._show_step(2)
-
-    def _check(self):
-        self.check_status.config(text="Читаю баланс на экране…", fg=C_MUTED)
-        cash, bank = self.money
-        k = self.app.kassa
-        before = {
-            "cash": int(cash) if cash is not None else int(k.balance("cash")),
-            "bank": int(bank) if bank is not None else int(k.balance("bank")),
-        }
-        self._hide_then(
-            lambda: self.app.wizard_check_balance(before))
-
-    def _enable_poll(self):
-        self.app.kassa.set_setting("balance_poll_on", "1")
-        self.app._balance_poll_on = True
-        try:
-            if hasattr(self.app.main, "balance_poll_var"):
-                self.app.main.balance_poll_var.set(True)
-        except Exception:
-            pass
-        self.poll_btn.pack_forget()
-        self.check_status.config(
-            text="Резервный поллинг включён — программа заметит смену чисел "
-                 "на экране даже без вспышки дельты.", fg=C_GREEN)
-
-    def on_result(self, acc, value, info):
-        if self._closed:
-            return
-        self._restore()
-        if acc == "cal_money":
-            self.money_boxes = info if isinstance(info, dict) else {}
-            self.money = value or (None, None)
-            cash, bank = self.money
-            if cash is None and bank is None:
-                self.money_status.config(
-                    text=str(info) if not isinstance(info, dict) and info
-                    else "Не нашёл деньги. Проверь, что цифры видны в левом "
-                         "нижнем углу, или обведи области вручную.",
-                    fg=C_RED)
-                return
-            parts = []
-            if cash is not None:
-                parts.append(f"наличные {fmt(cash)}")
-            if bank is not None:
-                parts.append(f"банк {fmt(bank)}")
-            self.money_status.config(text="Вижу: " + ", ".join(parts),
-                                     fg=C_GREEN)
-            return
-        if acc == "cal_zones":
-            if info or not value:
-                self.zones = None
-                self.zones_status.config(
-                    text=str(info or "Не удалось распознать экран."), fg=C_RED)
-                return
-            self.zones = value
-            parts = []
-            if value.get("lot_card"):
-                parts.append("окно «Покупка товара»")
-            if value.get("lot_zone"):
-                parts.append("кнопки оплаты")
-            if value.get("lot_balance"):
-                parts.append("баланс планшета")
-            if parts:
-                self.zones_status.config(text="Нашёл: " + ", ".join(parts),
-                                         fg=C_GREEN)
-            else:
-                self.zones_status.config(
-                    text="Окно покупки не распознано — открой его в игре и "
-                         "нажми «Сканировать» ещё раз.", fg=C_AMBER)
-            return
-        if acc == "cal_check":
-            cash, bank = value or (None, None)
-            if cash is None and bank is None:
-                self.check_status.config(
-                    text=str(info) if not isinstance(info, dict) and info
-                    else "Не вижу баланс на экране — проверь шаг 1.", fg=C_RED)
-                return
-            before = info if isinstance(info, dict) else {}
-            k = self.app.kassa
-            changed = False
-            for name, now_val in (("cash", cash), ("bank", bank)):
-                if now_val is None:
-                    continue
-                old = before.get(name)
-                if old is None:
-                    old = int(k.balance(name))
-                if int(now_val) != int(old):
-                    changed = True
-            if changed:
-                self.poll_btn.pack_forget()
-                self.check_status.config(text="Учёт работает ✓", fg=C_GREEN)
-            else:
-                self.check_status.config(
-                    text="Изменение не замечено — включи резервный поллинг",
-                    fg=C_AMBER)
-                if not self.poll_btn.winfo_manager():
-                    self.poll_btn.pack(anchor="w", pady=(8, 0))
-
-    def close(self):
-        if self._closed:
-            return
-        self._closed = True
-        if getattr(self.app, "cal_wizard", None) is self:
-            self.app.cal_wizard = None
-        close_modal(self.win, self.app.root)
 
 
 class MainWindow:
@@ -9852,9 +7909,14 @@ class MainWindow:
         root.title(f"{APP} {VERSION}")
         root.withdraw()
         root.overrideredirect(True)          # своя шапка вместо системной рамки
-        root.geometry(self._saved_geometry(k.get_setting("win_geom"))
-                      or self._centered(self.NORMAL_W, self.NORMAL_H))
-        root.minsize(900, 620)
+        fixed = self._centered(self.NORMAL_W, self.NORMAL_H)
+        root.geometry(fixed)
+        try:
+            fw, fh = (int(v) for v in fixed.split("+", 1)[0].split("x"))
+            root.minsize(fw, fh)
+            root.maxsize(fw, fh)
+        except (ValueError, tk.TclError):
+            pass
         apply_theme(root)
         root.update_idletasks()
         root.bind_all("<Control-KeyPress>", self._on_ctrl_key, add="+")
@@ -9862,6 +7924,7 @@ class MainWindow:
                         lambda e: (e.widget.winfo_toplevel().focus_force(),
                                    e.widget.focus_set()), add="+")
 
+        self._lite = k.get_setting("lite_mode", "0") == "1"
         self.is_maximized = False
         self._normal_geometry = None
         self._drag_origin = None
@@ -9871,6 +7934,10 @@ class MainWindow:
         self._tab_builders = {
             "home": self._build_home, "logs": self._build_logs,
             "stats": self._build_stats, "online": self._build_online,
+            "assets": self._build_assets,
+            "calc": self._build_calc, "tools": self._build_tools,
+            "guide": self._build_guide, "fletcher": self._build_fletcher,
+            "bp": self._build_bp,
             "market": self._build_market, "theme": self._build_theme,
             "settings": self._build_settings, "help": self._build_help,
         }
@@ -9889,7 +7956,6 @@ class MainWindow:
         build_titlebar(root, f"{APP} {VERSION}",
                        on_close=lambda: self.app.hide_to_tray(),
                        on_minimize=self._minimize_window,
-                       on_maximize=self._toggle_max,
                        drag_handlers=(self._drag_start, self._drag_move,
                                       self._drag_end),
                        on_drag_end=self._on_titlebar_drag_end)
@@ -9899,39 +7965,115 @@ class MainWindow:
         shell.pack(fill="both", expand=True)
 
         # --- боковая панель ---
-        side = tk.Frame(shell, bg=C_SIDE, width=212)
+        side = tk.Frame(shell, bg=C_SIDE, width=228)
         side.pack(side="left", fill="y")
         side.pack_propagate(False)
         tk.Frame(shell, bg=C_LINE, width=1).pack(side="left", fill="y")
 
         brand = tk.Frame(side, bg=C_SIDE)
-        brand.pack(fill="x", padx=18, pady=(22, 16))
+        brand.pack(fill="x", padx=18, pady=(20, 12))
         LogoMark(brand).pack(side="left")
         btext = tk.Frame(brand, bg=C_SIDE)
         btext.pack(side="left", padx=(11, 0))
         tk.Label(btext, text="Majestic", bg=C_SIDE, fg=C_TEXT,
                  font=(F, 17, "bold")).pack(anchor="w")
-        tk.Label(btext, text="KASSA", bg=C_SIDE, fg=C_ACCENT,
+        tk.Label(btext, text="HELPER", bg=C_SIDE, fg=C_ACCENT,
                  font=(F, 13, "bold")).pack(anchor="w")
-        tk.Frame(side, bg=C_LINE, height=1).pack(fill="x", padx=18)
-        tk.Label(side, text="УЧЁТ ДЕНЕГ В GTA RP", bg=C_SIDE, fg=C_DIM,
-                 font=(F, 10, "bold")).pack(anchor="w", padx=20, pady=(12, 14))
 
-        for key, label in NAV:
-            btn = NavItem(side, key, label,
-                          command=lambda name=key: self.show_page(name))
-            btn.pack(fill="x", padx=10, pady=2)
-            self.nav_buttons[key] = btn
+        # Карточка текущего профиля и сервера: две колонки 50/50
+        self.profile_var = tk.StringVar(value=app.profile_name)
+        side_card, sci = card(side, pad=8, radius=12)
+        self.side_card = side_card
+        side_card.pack(fill="x", padx=8, pady=(0, 8))
+        sci.grid_columnconfigure(0, weight=1, uniform="side")
+        sci.grid_columnconfigure(1, weight=1, uniform="side")
+        tk.Label(sci, text="ПРОФИЛЬ", bg=C_CARD, fg=C_DIM,
+                 font=(F, 8, "bold")).grid(row=0, column=0, sticky="w",
+                                           padx=(0, 3))
+        tk.Label(sci, text="СЕРВЕР", bg=C_CARD, fg=C_DIM,
+                 font=(F, 8, "bold")).grid(row=0, column=1, sticky="w",
+                                           padx=(3, 0))
+        self.side_profile_sel = Select(
+            sci, self.profile_var, list(list_profiles()),
+            command=self._on_profile, width=90, height=30, bg=C_CARD)
+        self.side_profile_sel.grid(row=1, column=0, sticky="ew",
+                                   padx=(0, 3), pady=(2, 0))
+        server = config_get("default_server_id", "RU1")
+        self.side_server_var = tk.StringVar(
+            value=MARKET_SERVER_LABEL.get(server, server))
+        self.side_server_sel = Select(
+            sci, self.side_server_var,
+            [city for _code, city in MARKET_SERVERS],
+            command=self._on_side_server, width=90, height=30, bg=C_CARD)
+        self.side_server_sel.grid(row=1, column=1, sticky="ew",
+                                  padx=(3, 0), pady=(2, 0))
+
+        self._side_line = tk.Frame(side, bg=C_LINE, height=1)
+        self._side_line.pack(fill="x", padx=18)
 
         bottom = tk.Frame(side, bg=C_SIDE)
-        bottom.pack(side="bottom", fill="x", padx=20, pady=(10, 18))
+        bottom.pack(side="bottom", fill="x", padx=20, pady=(8, 14))
         self.game_pill = GamePill(bottom, bg=C_SIDE)
         self.game_pill.pack(anchor="w")
         tk.Label(bottom, text=MARKET_CREDIT, bg=C_SIDE, fg=C_DIM,
-                 font=(F, 10), justify="left", wraplength=170).pack(
+                 font=(F, 10), justify="left", wraplength=186).pack(
             anchor="w", pady=(8, 0))
-        tk.Label(bottom, text=f"Majestic Kassa  ·  v{VERSION}", bg=C_SIDE,
+        tk.Label(bottom, text=f"Majestic Helper  ·  v{VERSION}", bg=C_SIDE,
                  fg=C_DIM, font=(F, 10)).pack(anchor="w", pady=(4, 0))
+
+        raw_open = None
+        try:
+            raw_open = launch_setting(self.app.kassa, "nav_open_groups", None)
+        except Exception:
+            raw_open = None
+        if raw_open is None:
+            open_groups = {gid for gid, _t, default, _items in NAV_GROUPS
+                           if default}
+        else:
+            open_groups = {part.strip() for part in str(raw_open).split(",")
+                           if part.strip() and part.strip() != "-"}
+        try:
+            kb_seen = launch_setting(self.app.kassa, "nav_kb_seen", "0") == "1"
+        except Exception:
+            kb_seen = True
+        if not kb_seen:
+            open_groups.add("kb")
+            try:
+                save_launch_setting(self.app.kassa, "nav_kb_seen", "1")
+            except Exception:
+                pass
+        self.nav_groups = {}
+        self._nav_group_objs = {}
+        # Меню прокручивается колесом мыши; полоса прокрутки намеренно скрыта.
+        self.nav_scroll = ScrollFrame(side, bg=C_SIDE, show_scroll=False)
+        self.nav_scroll.pack(side="top", fill="both", expand=True)
+        nav_host = self.nav_scroll.inner
+
+        # Сезонный пункт «Зимний пропуск»: отдельно, над группами меню.
+        self._bp_nav_btn = None
+        if _bp_available():
+            bp_accent = "#0B7FB5" if _theme_lum(C_BG) > 0.5 else "#5AC8FA"
+            bp_btn = NavItem(nav_host, "bp", "Зимний пропуск",
+                             command=lambda: self.show_page("bp"),
+                             icon="snowflake", accent=bp_accent)
+            bp_btn.pack(fill="x", padx=10, pady=(6, 4))
+            self.nav_buttons["bp"] = bp_btn
+            self._bp_nav_btn = bp_btn
+
+        for gid, title, _default, items in NAV_GROUPS:
+            group = NavAccordion(
+                nav_host, title, open_=(gid in open_groups),
+                on_toggle=self._nav_group_toggled)
+            self._nav_group_objs[gid] = group
+            for key, label, icon in items:
+                btn = NavItem(group.body, key, label,
+                              command=lambda name=key: self.show_page(name),
+                              icon=icon)
+                btn.pack(fill="x", padx=10, pady=1)
+                self.nav_buttons[key] = btn
+                self.nav_groups[key] = group
+            group.finish()
+            group.pack(fill="x", pady=(0, 2))
 
         # --- содержимое ---
         content = tk.Frame(shell, bg=C_BG)
@@ -9939,30 +8081,59 @@ class MainWindow:
 
         header = tk.Frame(content, bg=C_BG)
         header.pack(fill="x", padx=24, pady=(15, 5))
+        header.columnconfigure(0, weight=1)
+        self.page_header = header
         titles = tk.Frame(header, bg=C_BG)
-        titles.pack(side="left")
-        self.page_title = tk.Label(titles, text="Главная", bg=C_BG, fg=C_TEXT,
+        titles.grid(row=0, column=0, sticky="w")
+        self._page_titles = titles
+        title_row = tk.Frame(titles, bg=C_BG)
+        title_row.pack(anchor="w")
+        self.page_title = tk.Label(title_row, text="Обзор", bg=C_BG, fg=C_TEXT,
                                    font=(F, 18, "bold"))
-        self.page_title.pack(anchor="w")
+        self.page_title.pack(side="left")
+        self.info_icon = InfoIcon(title_row, command=self._show_page_help,
+                                  bg=C_BG)
+        self.info_icon.pack(side="left", padx=(10, 0), pady=(3, 0))
         self.page_hint = tk.Label(titles, text=PAGE_HINTS["home"], bg=C_BG,
                                   fg=C_DIM, font=(F, 11))
         self.page_hint.pack(anchor="w", pady=(1, 0))
 
         right = tk.Frame(header, bg=C_BG)
-        right.pack(side="right")
+        right.grid(row=0, column=1, sticky="e")
+        self._header_right = right
         tk.Label(right, text="Профиль", bg=C_BG, fg=C_DIM,
                  font=(F, 11)).pack(side="left", padx=(0, 8))
-        self.profile_var = tk.StringVar(value=app.profile_name)
         self.profile_cb = Select(right, self.profile_var, list(list_profiles()),
                                  command=self._on_profile, width=160, height=34,
                                  bg=C_BG)
         self.profile_cb.pack(side="left")
-        RButton(right, text="+ новый", style="Ghost.TButton",
-                   command=self._new_profile).pack(side="left", padx=(8, 0))
-        _icon_button(right, "✎", self._rename_profile, bg=C_BG).pack(
-            side="left", padx=(8, 0))
-        _icon_button(right, "🗑", self._delete_profile, bg=C_BG,
-                     danger=True).pack(side="left", padx=(4, 0))
+        new_btn = RButton(right, text="+ новый", style="Ghost.TButton",
+                          command=self._new_profile)
+        new_btn.pack(side="left", padx=(8, 0))
+        rename_btn = _icon_button(right, "✎", self._rename_profile, bg=C_BG)
+        rename_btn.pack(side="left", padx=(8, 0))
+        delete_btn = _icon_button(right, "🗑", self._delete_profile, bg=C_BG,
+                                  danger=True)
+        delete_btn.pack(side="left", padx=(4, 0))
+        self._header_profile_btns = ((new_btn, 8), (rename_btn, 8),
+                                     (delete_btn, 4))
+
+        # На узком окне блок профиля переносится под заголовок, а не наезжает на него.
+        self._header_compact = False
+
+        def fit_header(_event=None):
+            compact = header.winfo_width() < 760
+            if compact == self._header_compact:
+                return
+            self._header_compact = compact
+            if compact:
+                self._header_right.grid_configure(row=1, column=0, sticky="w",
+                                                  pady=(8, 0))
+            else:
+                self._header_right.grid_configure(row=0, column=1, sticky="e",
+                                                  pady=0)
+
+        header.bind("<Configure>", fit_header)
 
         self.pages_host = tk.Frame(content, bg=C_BG)
         self.pages_host.pack(fill="both", expand=True)
@@ -9974,7 +8145,117 @@ class MainWindow:
         self.sync_settings()
         self.poll_ui_queue()
         self.show_page("home")
+        self._apply_lite_mode()
         root.update_idletasks()
+
+    def _init_resize_grips(self):
+        """Невидимые зоны по краям и углам окна без системной рамки."""
+        root = self.app.root
+        self._resize_grips = []
+        specs = (
+            ("n", "size_ns", dict(relx=0, rely=0, relwidth=1, height=4)),
+            ("s", "size_ns", dict(relx=0, rely=1.0, y=-4, relwidth=1, height=4)),
+            ("w", "size_we", dict(relx=0, rely=0, relheight=1, width=4)),
+            ("e", "size_we", dict(relx=1.0, x=-4, rely=0, relheight=1, width=4)),
+            ("nw", "size_nw_se", dict(x=0, y=0, width=8, height=8)),
+            ("ne", "size_ne_sw", dict(relx=1.0, x=-8, y=0, width=8, height=8)),
+            ("sw", "size_nw_se", dict(x=0, rely=1.0, y=-8, width=8, height=8)),
+            ("se", "size_ne_sw", dict(relx=1.0, x=-8, rely=1.0, y=-8,
+                                      width=8, height=8)),
+        )
+        for direction, cursor, place_opts in specs:
+            grip = tk.Frame(root, bg=C_BG, cursor=cursor)
+            grip.bind("<ButtonPress-1>",
+                      lambda e, d=direction: self._resize_start(e, d))
+            self._resize_grips.append((grip, place_opts))
+        self._place_resize_grips(True)
+
+    def _place_resize_grips(self, show):
+        for grip, opts in getattr(self, "_resize_grips", ()):
+            try:
+                if show:
+                    grip.place(**opts)
+                    grip.lift()
+                else:
+                    grip.place_forget()
+            except tk.TclError:
+                pass
+
+    def _resize_start(self, event, direction):
+        """Во время потягивания двигаем только пунктирную рамку (DrawFocusRect),
+        а размер окна применяем после отпускания кнопки — без перестройки Tk
+        в процессе движения и без артефактов.
+        """
+        if self.is_maximized:
+            return "break"
+        root = self.app.root
+        try:
+            user32 = ctypes.windll.user32
+            sx, sy = event.x_root, event.y_root
+            x, y = root.winfo_x(), root.winfo_y()
+            w, h = root.winfo_width(), root.winfo_height()
+            point = wintypes.POINT()
+            hwnd = _window_hwnd(root)
+            wr, cr = wintypes.RECT(), wintypes.RECT()
+            user32.GetWindowRect(hwnd, ctypes.byref(wr))
+            user32.GetClientRect(hwnd, ctypes.byref(cr))
+            extra_w = (wr.right - wr.left) - cr.right
+            extra_h = (wr.bottom - wr.top) - cr.bottom
+            left, top, right, bottom = work_area()
+            # w/h — клиентская область Tk, поэтому рамку вычитаем из границ.
+            bounds = (left, top, right - extra_w, bottom - extra_h)
+            user32.GetDC.restype = ctypes.c_void_p
+            user32.GetDC.argtypes = [ctypes.c_void_p]
+            user32.ReleaseDC.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+            user32.DrawFocusRect.argtypes = [ctypes.c_void_p,
+                                             ctypes.POINTER(wintypes.RECT)]
+            dc = user32.GetDC(None)
+            last_rect = None
+            last_geom = None
+
+            def outline(nx, ny, nw, nh):
+                nonlocal last_rect
+                if last_rect is not None:
+                    user32.DrawFocusRect(dc, ctypes.byref(last_rect))
+                last_rect = wintypes.RECT(
+                    nx, ny, nx + nw + extra_w, ny + nh + extra_h)
+                user32.DrawFocusRect(dc, ctypes.byref(last_rect))
+
+            def step():
+                nonlocal last_geom
+                user32.GetCursorPos(ctypes.byref(point))
+                geom = _resized_geometry(
+                    x, y, w, h, point.x - sx, point.y - sy, direction,
+                    900, 620, bounds)
+                if geom != last_geom:
+                    last_geom = geom
+                    outline(*geom)
+
+            def finish():
+                if last_rect is not None:
+                    user32.DrawFocusRect(dc, ctypes.byref(last_rect))
+                user32.ReleaseDC(None, dc)
+                if last_geom is not None:
+                    nx, ny, nw, nh = last_geom
+                    root.geometry(f"{nw}x{nh}+{nx}+{ny}")
+                    root.update_idletasks()
+                    self._normal_geometry = root.wm_geometry()
+
+            def tick():
+                try:
+                    if user32.GetAsyncKeyState(0x01) & 0x8000:
+                        step()
+                        root.after(15, tick)
+                    else:
+                        step()
+                        finish()
+                except Exception:
+                    finish()
+
+            tick()
+        except Exception:
+            pass
+        return "break"
 
     def _ensure_tab(self, key):
         """Ленивая сборка вкладки: не более одного раза на вкладку."""
@@ -10032,23 +8313,6 @@ class MainWindow:
                 self.welcome_guide = None
         self.welcome_guide = WelcomeGuide(self)
 
-    def show_lot_zone_settings(self):
-        self.show_page("settings")
-        self.app.root.after(80, self._scroll_to_lot_zones)
-
-    def _scroll_to_lot_zones(self):
-        outer = getattr(self, "_settings_scroll", None)
-        target = getattr(self, "_lot_zones_card", None)
-        if outer is None or target is None:
-            return
-        try:
-            self.pages["settings"].update_idletasks()
-            y = target.winfo_rooty() - outer.inner.winfo_rooty()
-            total = max(1, outer.inner.winfo_height())
-            outer.canvas.yview_moveto(max(0.0, (y - 12) / total))
-        except tk.TclError:
-            pass
-
     def _minimize_window(self):
         native_show_window(self.app.root, 6)      # SW_MINIMIZE
 
@@ -10056,23 +8320,7 @@ class MainWindow:
         self.set_maximized(not self.is_maximized)
 
     def set_maximized(self, on):
-        root = self.app.root
-        on = bool(on)
-        if on == self.is_maximized:
-            return
-        try:
-            if on:
-                geom = root.wm_geometry()
-                if geom:
-                    self._normal_geometry = geom
-                left, top, right, bottom = work_area()
-                root.geometry(f"{right - left}x{bottom - top}+{left}+{top}")
-            else:
-                root.geometry(self._normal_geometry
-                              or self._centered(self.NORMAL_W, self.NORMAL_H))
-        except tk.TclError:
-            return
-        self.is_maximized = on
+        return  # размер окна статичный
 
     # --- перетаскивание за шапку ---
     def _on_titlebar_drag_end(self):
@@ -10084,6 +8332,7 @@ class MainWindow:
             if (root.winfo_width() < right - left
                     or root.winfo_height() < bottom - top):
                 self.is_maximized = False
+                self._place_resize_grips(True)
         except tk.TclError:
             pass
 
@@ -10091,6 +8340,7 @@ class MainWindow:
         root = self.app.root
         try:
             _DRAG_WINDOWS.add(root)
+            was_maximized = self.is_maximized
             if self.is_maximized:
                 self.is_maximized = False
                 left, top, right, bottom = work_area()
@@ -10105,11 +8355,23 @@ class MainWindow:
                 geom = f"{w}x{h}+{new_x}+{new_y}"
                 root.geometry(geom)
                 self._normal_geometry = geom
+                self._place_resize_grips(True)
                 self._drag_origin = (event.x_root - new_x, event.y_root - new_y)
             else:
                 self._drag_origin = (event.x_root - root.winfo_x(),
                                      event.y_root - root.winfo_y())
             self._drag_moved = False
+            start_pos = (root.winfo_x(), root.winfo_y())
+            # Системное перемещение: Tk-geometry в B1-Motion оставляет шлейф
+            # из старых кадров окна на рабочем столе.
+            native_window_drag(root)
+            try:
+                root.update_idletasks()
+            except tk.TclError:
+                pass
+            self._drag_moved = bool(was_maximized or (
+                root.winfo_x(), root.winfo_y()) != start_pos)
+            self._drag_end()
         except tk.TclError:
             _DRAG_WINDOWS.discard(root)
             self._drag_origin = None
@@ -10141,6 +8403,7 @@ class MainWindow:
     def poll_ui_queue(self):
         """Единый приёмник фоновых результатов (БД/сеть) в GUI-потоке."""
         self._ui_job = None
+        processed = 0
         try:
             if not self.app.root.winfo_exists():
                 return
@@ -10149,11 +8412,18 @@ class MainWindow:
                     msg = self.ui_q.get(block=False)
                 except queue.Empty:
                     break
+                processed += 1
                 try:
                     self._handle_ui_message(msg)
                 except Exception:
                     pass
-            self._ui_job = self.app.root.after(100, self.poll_ui_queue)
+            if processed:
+                delay = 40
+            elif _window_shown(self.app.root):
+                delay = 180
+            else:
+                delay = 600
+            self._ui_job = self.app.root.after(delay, self.poll_ui_queue)
         except tk.TclError:
             pass
 
@@ -10194,7 +8464,92 @@ class MainWindow:
         y = max(top, min(y, bottom - h))
         return f"{w}x{h}+{x}+{y}"
 
+    LITE_PAGES = ("home", "logs", "settings")
+
+    def _apply_lite_mode(self):
+        lite = bool(getattr(self, "_lite", False))
+        bp_btn = getattr(self, "_bp_nav_btn", None)
+        if bp_btn is not None:
+            if lite:
+                bp_btn.pack_forget()
+            elif not bp_btn.winfo_manager():
+                first = next(iter(self._nav_group_objs.values()), None)
+                if first is not None and first.winfo_manager():
+                    bp_btn.pack(fill="x", padx=10, pady=(6, 4), before=first)
+                else:
+                    bp_btn.pack(fill="x", padx=10, pady=(6, 4))
+        for gid, _title, _default, items in NAV_GROUPS:
+            group = self._nav_group_objs.get(gid)
+            if group is None:
+                continue
+            for key, _label, _icon in items:
+                btn = self.nav_buttons.get(key)
+                if btn is not None:
+                    btn.pack_forget()
+            visible = 0
+            for key, _label, _icon in items:
+                btn = self.nav_buttons.get(key)
+                if btn is None:
+                    continue
+                if not lite or key in self.LITE_PAGES:
+                    btn.pack(fill="x", padx=10, pady=1)
+                    visible += 1
+            group._full = sum(c.winfo_reqheight() + 2
+                              for c in group.body.winfo_children()
+                              if c.winfo_manager()) + 2
+            group.pack_forget()
+            if visible:
+                if lite and not group.is_open:
+                    group.set_open(True, animate=False)
+                group.pack(fill="x", pady=(0, 2))
+                group.body.configure(height=group._full if group.is_open else 0)
+        side_card = getattr(self, "side_card", None)
+        if side_card is not None:
+            if lite:
+                side_card.pack_forget()
+            elif not side_card.winfo_manager():
+                side_card.pack(fill="x", padx=8, pady=(0, 8),
+                               before=self._side_line)
+        for btn, padx in getattr(self, "_header_profile_btns", ()):
+            if lite:
+                btn.pack_forget()
+            elif not btn.winfo_manager():
+                btn.pack(side="left", padx=(padx, 0))
+        if "logs" in getattr(self, "_built_tabs", set()):
+            for btn, _lite_ok, _padx in self._logs_action_btns:
+                btn.pack_forget()
+            for btn, lite_ok, padx in self._logs_action_btns:
+                if not lite or lite_ok:
+                    btn.pack(side="right", padx=padx)
+        if "settings" in getattr(self, "_built_tabs", set()):
+            if lite:
+                for card_w in (getattr(self, "overlay_card", None),
+                               getattr(self, "rules_card", None),
+                               getattr(self, "reset_card", None)):
+                    if card_w is not None:
+                        card_w.pack_forget()
+            else:
+                overlay = getattr(self, "overlay_card", None)
+                if overlay is not None and not overlay.winfo_manager():
+                    overlay.pack(fill="x", pady=(0, 14),
+                                 before=self._limit_card)
+                rules = getattr(self, "rules_card", None)
+                if rules is not None and not rules.winfo_manager():
+                    rules.pack(fill="x", pady=(0, 14),
+                               before=self._system_card)
+                reset = getattr(self, "reset_card", None)
+                if reset is not None and not reset.winfo_manager():
+                    reset.pack(fill="x", pady=(0, 14))
+        layout = getattr(self, "_layout_home", None)
+        if callable(layout):
+            self._home_lite = None
+            layout()
+        if lite and self.current_page not in self.LITE_PAGES:
+            self.show_page("home")
+
     def show_page(self, key):
+        if getattr(self, "_lite", False) and key not in self.LITE_PAGES:
+            key = "home"
         root = self.app.root
         try:
             current = root.grab_current()
@@ -10208,20 +8563,38 @@ class MainWindow:
             except Exception:
                 pass
             self._page_job = None
-        if key not in self._tab_builders:
+        base = key.split(":", 1)[0]
+        page_key = base if base in self._tab_builders else key
+        if page_key not in self._tab_builders:
             return
-        if key not in self._built_tabs:
-            self._ensure_tab(key)
-        if key not in self.pages:
+        if page_key not in self._built_tabs:
+            self._ensure_tab(page_key)
+        if page_key not in self.pages:
             return
         for page in self.pages.values():
             page.pack_forget()
-        self.pages[key].pack(fill="both", expand=True)
+        self.pages[page_key].pack(fill="both", expand=True)
         for name, btn in self.nav_buttons.items():
             btn.set_active(name == key)
-        self.page_title.config(text=PAGE_TITLES.get(key, dict(NAV)[key]))
-        self.page_hint.config(text=PAGE_HINTS.get(key, ""))
+        group = getattr(self, "nav_groups", {}).get(key)
+        if group is not None and not group.is_open:
+            group.set_open(True, animate=False)
+        self.page_title.config(text=PAGE_TITLES.get(key, dict(NAV).get(key, key)))
+        self.page_hint.config(text=PAGE_HINTS.get(key) or PAGE_HINTS.get(page_key, ""))
+        help_key = key if key in PAGE_HELP else page_key
+        if help_key in PAGE_HELP:
+            if not self.info_icon.winfo_manager():
+                self.info_icon.pack(side="left", padx=(10, 0), pady=(3, 0))
+        elif self.info_icon.winfo_manager():
+            self.info_icon.pack_forget()
         self.current_page = key
+        if base != key:
+            callback = getattr(self, base + "_select", None)
+            if callable(callback):
+                try:
+                    callback(key.split(":", 1)[1])
+                except Exception:
+                    pass
         self._page_job = root.after(10, lambda k=key: self._render_page(k))
 
     def _render_page(self, key):
@@ -10242,9 +8615,56 @@ class MainWindow:
         if self.profile_var.get() != self.app.profile_name:
             self.app.switch_profile(self.profile_var.get())
 
+    def _on_side_server(self, _value=None):
+        city = self.side_server_var.get()
+        code = MARKET_SERVER_BY_CITY.get(city, "RU1")
+        if code == config_get("default_server_id", "RU1"):
+            return
+        config_set("default_server_id", code)
+        if hasattr(self, "market_server_var"):
+            try:
+                self.market_server_var.set(MARKET_SERVER_LABEL[code])
+            except Exception:
+                pass
+        if getattr(self, "current_page", "") == "market":
+            try:
+                self._market_load()
+            except Exception:
+                pass
+        self._update_side_card()
+        self._refresh_fletcher()
+
+    def _refresh_fletcher(self):
+        """Перерисовать вкладку Fletcher Wiki под текущий сервер/профиль."""
+        if "fletcher" in getattr(self, "_built_tabs", set()):
+            callback = getattr(self, "fletcher_refresh", None)
+            if callable(callback):
+                try:
+                    callback()
+                except Exception:
+                    pass
+        if "bp" in getattr(self, "_built_tabs", set()):
+            callback = getattr(self, "bp_refresh", None)
+            if callable(callback):
+                try:
+                    callback()
+                except Exception:
+                    pass
+
+    def _nav_group_toggled(self):
+        opened = [gid for gid, grp in getattr(self, "_nav_group_objs", {}).items()
+                  if grp.is_open]
+        try:
+            save_launch_setting(self.app.kassa, "nav_open_groups",
+                                ",".join(opened) or "-")
+        except Exception:
+            pass
+
     def _refresh_profiles(self, selected=None):
         files = list(list_profiles())
         self.profile_cb.set_values(files)
+        if hasattr(self, "side_profile_sel"):
+            self.side_profile_sel.set_values(files)
         target = selected if selected in files else self.app.profile_name
         if target in files:
             self.profile_var.set(target)
@@ -10265,6 +8685,50 @@ class MainWindow:
         OpForm._center(d)
         apply_dark_window_style(d, appwindow=False)
         d.bind("<Return>", lambda _e: close_modal(d, root))
+        d.grab_set()
+        d.focus_force()
+
+    def _show_page_help(self, key=None):
+        key = key or self.current_page
+        info = PAGE_HELP.get(key) or PAGE_HELP.get(key.split(":", 1)[0])
+        if not info:
+            return
+        heading, points = info
+        root = self.app.root
+        d, body = make_modal_window(root, "Справка",
+                                    lambda: close_modal(d, root), topmost=True)
+        d.resizable(False, False)
+        outer, frm = card(body, 20)
+        outer.pack(fill="both", expand=True)
+        tk.Frame(frm, bg=C_CARD, width=420, height=1).pack()
+        tk.Label(frm, text=heading, bg=C_CARD, fg=C_TEXT,
+                 font=(F, 15, "bold")).pack(anchor="w")
+        for point in points:
+            tk.Label(frm, text=f"•  {point}", bg=C_CARD, fg=C_MUTED,
+                     font=(F, 12), justify="left", anchor="w",
+                     wraplength=420).pack(anchor="w", fill="x", pady=(5, 0))
+        RButton(frm, text="Понятно", style="Accent.TButton",
+                command=lambda: close_modal(d, root)).pack(anchor="e",
+                                                           pady=(16, 0))
+
+        def outside(event):
+            try:
+                x0, y0 = d.winfo_rootx(), d.winfo_rooty()
+                if not (x0 <= event.x_root < x0 + d.winfo_width()
+                        and y0 <= event.y_root < y0 + d.winfo_height()):
+                    close_modal(d, root)
+            except tk.TclError:
+                pass
+
+        d.bind("<ButtonPress-1>", outside, add="+")
+        d.bind("<Return>", lambda _e: close_modal(d, root))
+        d.update_idletasks()
+        width, height = 460, d.winfo_reqheight()
+        left, top, right, bottom = work_area()
+        x = left + max(0, (right - left - width) // 2)
+        y = top + max(0, (bottom - top - height) // 2)
+        d.geometry(f"{width}x{height}+{x}+{y}")
+        apply_dark_window_style(d, appwindow=False)
         d.grab_set()
         d.focus_force()
 
@@ -10410,37 +8874,44 @@ class MainWindow:
         self.home_scroll = scroll
         body = tk.Frame(scroll.inner, bg=C_BG)
         body.pack(fill="both", expand=True, padx=(0, 14), pady=(0, 24))
-        body.columnconfigure(0, weight=1)
-        body.columnconfigure(1, weight=1)
+        for col in range(4):
+            body.columnconfigure(col, weight=1, uniform="home")
+        kpi_cards = []
 
-        self.hero = Hero(body, command=self._edit_balances)
-        self.hero.grid(row=0, column=0, columnspan=2, sticky="nsew", pady=(0, 14))
+        def kpi(col, title, fg=C_DIM):
+            outer, inner = card(body, 16)
+            kpi_cards.append(outer)
+            tk.Label(inner, text=title, bg=C_CARD, fg=fg,
+                     font=(F, 10, "bold")).pack(anchor="w")
+            value = tk.Label(inner, text="—", bg=C_CARD, fg=C_TEXT,
+                             font=(F, 19, "bold"), anchor="w")
+            value.pack(anchor="w", pady=(6, 0))
+            sub = tk.Label(inner, text="", bg=C_CARD, fg=C_DIM,
+                           font=(F, 10), anchor="w")
+            sub.pack(anchor="w", pady=(2, 0))
+            return value, sub
 
-        inc_card, ii = card(body)
-        inc_card.grid(row=1, column=0, sticky="nsew", padx=(0, 7), pady=(0, 14))
-        tk.Label(ii, text="ПРИШЛО СЕГОДНЯ", bg=C_CARD, fg=C_DIM,
-                 font=(F, 11, "bold")).pack(anchor="w")
-        self.today_inc = tk.Label(ii, text="+0", bg=C_CARD, fg=C_GREEN,
-                                  font=(F, 20, "bold"))
-        self.today_inc.pack(anchor="w", pady=(4, 0))
-        plus_badge(ii, True).place(relx=1.0, rely=0.0, anchor="ne")
+        self.kpi_cash, self.kpi_cash_sub = kpi(0, "НАЛИЧНЫЕ")
+        self.kpi_bank, self.kpi_bank_sub = kpi(1, "БАНК")
+        self.kpi_total, self.kpi_total_sub = kpi(2, "ОБЩИЙ КАПИТАЛ", C_ACCENT)
+        self.kpi_today, self.kpi_today_sub = kpi(3, "ИТОГ ЗА ДЕНЬ", C_ACCENT)
 
-        exp_card, ei = card(body)
-        exp_card.grid(row=1, column=1, sticky="nsew", padx=(7, 0), pady=(0, 14))
-        tk.Label(ei, text="УШЛО СЕГОДНЯ", bg=C_CARD, fg=C_DIM,
-                 font=(F, 11, "bold")).pack(anchor="w")
-        self.today_exp = tk.Label(ei, text="0", bg=C_CARD, fg=C_RED,
-                                  font=(F, 20, "bold"))
-        self.today_exp.pack(anchor="w", pady=(4, 0))
-        self.today_net = tk.Label(ei, text="итог дня 0", bg=C_CARD, fg=C_MUTED,
-                                  font=(F, 11))
-        self.today_net.place(relx=1.0, rely=1.0, anchor="se")
-        plus_badge(ei, False).place(relx=1.0, rely=0.0, anchor="ne")
+        actions = tk.Frame(body, bg=C_BG)
+        RButton(actions, text="+ Доход", style="Accent.TButton",
+                command=lambda: self._quick_op("in")).pack(side="left")
+        RButton(actions, text="− Расход", style="Danger.TButton",
+                command=lambda: self._quick_op("out")).pack(side="left", padx=(8, 0))
+        RButton(actions, text="↔ Перевод / Банкомат", style="Ghost.TButton",
+                command=self._open_transfer).pack(side="left", padx=(8, 0))
+        RButton(actions, text="Поправить баланс", style="Ghost.TButton",
+                command=self._edit_balances).pack(side="right")
+        self.home_hint = tk.Label(actions, text="Ctrl+Alt+M — быстрая запись в игре",
+                                  bg=C_BG, fg=C_DIM, font=(F, 10))
+        self.home_hint.pack(side="right", padx=(0, 12))
 
         # --- финансовая цель: копим балансом на товар/авто или свою сумму ---
-        goal, gi = card(body, 20)
+        goal, gi = card(body, 18)
         self.goal_card = goal
-        goal.grid(row=2, column=0, columnspan=2, sticky="nsew", pady=(0, 14))
         ghead = tk.Frame(gi, bg=C_CARD)
         ghead.pack(fill="x")
         tk.Label(ghead, text="ФИНАНСОВАЯ ЦЕЛЬ", bg=C_CARD, fg=C_ACCENT,
@@ -10449,37 +8920,53 @@ class MainWindow:
                 command=self._edit_goal).pack(side="right")
         self.goal_title = tk.Label(gi, text="Цель не выбрана", bg=C_CARD,
                                    fg=C_TEXT, font=(F, 15, "bold"),
-                                   anchor="w", justify="left", wraplength=720)
+                                   anchor="w", justify="left", wraplength=330)
         self.goal_title.pack(anchor="w", fill="x", pady=(6, 2))
         self.goal_bar = tk.Canvas(gi, height=16, bg=C_CARD, highlightthickness=0)
         self.goal_bar.pack(fill="x", pady=(4, 5))
         self.goal_bar.bind("<Configure>", lambda _e: self._draw_goal_bar())
         self.goal_detail = tk.Label(gi, text="", bg=C_CARD, fg=C_MUTED,
                                     font=(F, 11), anchor="w", justify="left",
-                                    wraplength=720)
+                                    wraplength=330)
         self.goal_detail.pack(anchor="w", fill="x")
         self._goal_pct = 0.0
         self._goal_reached = False
 
-        # --- последняя зафиксированная операция ---
-        last_card, li = card(body, 14)
-        last_card.grid(row=3, column=0, columnspan=2, sticky="nsew", pady=(0, 14))
-        self.last_op_lbl = tk.Label(li, text="Последняя операция: пока нет записей.",
-                                    bg=C_CARD, fg=C_MUTED, font=(F, 11),
-                                    anchor="w", justify="left", wraplength=760)
-        self.last_op_lbl.pack(anchor="w", fill="x")
+        # --- онлайновая сводка рядом с целью ---
+        online_card, oi = card(body, 18)
+        self.online_card = online_card
+        tk.Label(oi, text="ОНЛАЙН", bg=C_CARD, fg=C_ACCENT,
+                 font=(F, 11, "bold")).pack(anchor="w")
+        self.home_online_today = tk.Label(oi, text="Сегодня: —", bg=C_CARD,
+                                          fg=C_TEXT, font=(F, 14, "bold"),
+                                          anchor="w")
+        self.home_online_today.pack(anchor="w", pady=(10, 0))
+        self.home_online_hour = tk.Label(oi, text="За час: —", bg=C_CARD,
+                                         fg=C_MUTED, font=(F, 11), anchor="w")
+        self.home_online_hour.pack(anchor="w", pady=(8, 0))
+        self.home_online_month = tk.Label(oi, text="За месяц: —", bg=C_CARD,
+                                          fg=C_MUTED, font=(F, 11), anchor="w")
+        self.home_online_month.pack(anchor="w", pady=(4, 0))
+
+        # --- последние 8 операций ---
+        recent, ri = card(body, 18)
+        self.recent_card = recent
+        tk.Label(ri, text="ПОСЛЕДНИЕ ОПЕРАЦИИ", bg=C_CARD, fg=C_ACCENT,
+                 font=(F, 11, "bold")).pack(anchor="w")
+        self.recent_box = tk.Frame(ri, bg=C_CARD)
+        self.recent_box.pack(fill="both", expand=True, pady=(8, 0))
 
         # подсказка для первого запуска — прячется, когда появились данные
-        guide, gi = card(body, 20)
+        guide, gi = card(body, 18)
         self.guide_card = guide
-        guide.grid(row=4, column=0, columnspan=2, sticky="nsew", pady=(0, 14))
         tk.Label(gi, text="С ЧЕГО НАЧАТЬ", bg=C_CARD, fg=C_ACCENT,
                  font=(F, 11, "bold")).pack(anchor="w", pady=(0, 8))
-        steps = (("1", "Запусти GTA V и зайди на сервер — программа сама увидит игру."),
-                 ("2", "Играй как обычно. Когда деньги придут или уйдут, операция "
-                       "запишется сама."),
-                 ("3", "Ничего не появилось? Нажми «Проверить сейчас» выше или "
-                       "добавь операцию вручную ниже."))
+        steps = (("1", "Деньги пришли или ушли — запиши сумму: кнопка на этой "
+                       "странице или Ctrl+Alt+M прямо в игре."),
+                 ("2", "Укажи, что это было: товар, количество, категорию. "
+                       "Пустые поля заполнять не обязательно."),
+                 ("3", "История, лимиты и средний доход в час считаются по твоим "
+                       "записям и времени в игре."))
         for number, text in steps:
             line = tk.Frame(gi, bg=C_CARD)
             line.pack(fill="x", pady=3)
@@ -10495,37 +8982,7 @@ class MainWindow:
         RButton(gb, text="Записать вручную", style="Ghost.TButton",
                    command=self._focus_entry).pack(side="left", padx=(8, 0))
 
-        auto, ai = card(body, 20)
-        auto.grid(row=5, column=0, columnspan=2, sticky="nsew", pady=(0, 14))
-        head = tk.Frame(ai, bg=C_CARD)
-        head.pack(fill="x")
-        self.auto_dot = tk.Label(head, text="●", bg=C_CARD, fg=C_AMBER,
-                                 font=(F, 17))
-        self.auto_dot.pack(side="left")
-        self.auto_title = tk.Label(head, text="", bg=C_CARD, fg=C_TEXT,
-                                   font=(F, 14, "bold"))
-        self.auto_title.pack(side="left", padx=(8, 0))
-        self.auto_text = tk.Label(ai, text="", bg=C_CARD, fg=C_MUTED,
-                                  font=(F, 11), justify="left", anchor="w",
-                                  wraplength=760)
-        self.auto_text.pack(anchor="w", fill="x", pady=(6, 0))
-        self.auto_note = tk.Label(ai, text="", bg=C_CARD, fg=C_GREEN,
-                                  font=(F, 11), justify="left", anchor="w",
-                                  wraplength=760)
-        self.auto_note.pack(anchor="w", fill="x", pady=(4, 0))
-        ab = tk.Frame(ai, bg=C_CARD)
-        ab.pack(anchor="w", pady=(10, 0))
-        self.auto_btn = RButton(ab, text="Проверить сейчас",
-                                   command=self._auto_action)
-        self.auto_btn.pack(side="left")
-        RButton(ab, text="Поменять нал/банк местами", style="Ghost.TButton",
-                   command=self._swap_money).pack(side="left", padx=(8, 0))
-        RButton(ab, text="Точная настройка", style="Ghost.TButton",
-                   command=lambda: self.show_page("settings")).pack(side="left",
-                                                                    padx=(8, 0))
-
-        manual, mi = card(body, 20)
-        manual.grid(row=6, column=0, columnspan=2, sticky="nsew")
+        manual, mi = card(body, 18)
         tk.Label(mi, text="ЗАПИСАТЬ ОПЕРАЦИЮ ВРУЧНУЮ", bg=C_CARD, fg=C_DIM,
                  font=(F, 11, "bold")).pack(anchor="w")
         tk.Label(mi, text="Сумма — это сколько пришло или ушло. Остальное можно "
@@ -10537,72 +8994,171 @@ class MainWindow:
         mb.pack(fill="x")
         RButton(mb, text="Записать операцию", style="Accent.TButton",
                    command=self.entry.save).pack(side="left")
-        tk.Label(mb, text="Горячая клавиша Ctrl+Alt+M работает прямо в игре",
+        tk.Label(mb, text="Подсказка: нажми Ctrl+Alt+M, чтобы быстро "
+                          "вызвать окно записи поверх игры",
                  bg=C_CARD, fg=C_DIM, font=(F, 11)).pack(side="left", padx=(14, 0))
+
+        # Адаптивная сетка: на узком окне 4 KPI складываются 2×2, цель и
+        # «онлайн + последние операции» встают в два ряда вместо четырёх колонок.
+        self._home_compact = None
+        self._home_lite = None
+
+        def layout_home(_event=None):
+            width = body.winfo_width()
+            if width <= 1:
+                return
+            compact = width < 900
+            lite = bool(getattr(self, "_lite", False))
+            goal_w = width if compact else (width - 12) // 2
+            wrap = max(220, goal_w - 40)
+            for lbl in (self.goal_title, self.goal_detail):
+                if int(lbl.cget("wraplength") or 0) != wrap:
+                    lbl.configure(wraplength=wrap)
+            show_hint = width >= 840
+            if show_hint and not self.home_hint.winfo_manager():
+                self.home_hint.pack(side="right", padx=(0, 12))
+            elif not show_hint and self.home_hint.winfo_manager():
+                self.home_hint.pack_forget()
+            if compact == self._home_compact and lite == self._home_lite:
+                return
+            self._home_compact = compact
+            self._home_lite = lite
+            for i, outer in enumerate(kpi_cards):
+                if compact:
+                    row, col = divmod(i, 2)
+                    outer.grid_configure(
+                        row=row, column=col * 2, columnspan=2, sticky="nsew",
+                        padx=(0, 6) if col == 0 else (6, 0), pady=(0, 6))
+                else:
+                    outer.grid_configure(
+                        row=0, column=i, columnspan=1, sticky="nsew",
+                        padx=(0 if i == 0 else 6, 0 if i == 3 else 6), pady=0)
+            if lite:
+                for hidden in (goal, online_card, recent, guide):
+                    hidden.grid_remove()
+                actions.grid(row=1, column=0, columnspan=4, sticky="ew",
+                             pady=(12, 14))
+                manual.grid(row=2, column=0, columnspan=4, sticky="nsew")
+            elif compact:
+                actions.grid(row=2, column=0, columnspan=4, sticky="ew",
+                             pady=(6, 14))
+                goal.grid(row=3, column=0, columnspan=4, sticky="nsew",
+                          padx=0, pady=(0, 14))
+                online_card.grid(row=4, column=0, columnspan=2, sticky="nsew",
+                                 padx=(0, 6), pady=(0, 14))
+                recent.grid(row=4, column=2, columnspan=2, sticky="nsew",
+                            padx=(6, 0), pady=(0, 14))
+                guide.grid(row=5, column=0, columnspan=4, sticky="nsew",
+                           pady=(0, 14))
+                manual.grid(row=6, column=0, columnspan=4, sticky="nsew")
+            else:
+                actions.grid(row=1, column=0, columnspan=4, sticky="ew",
+                             pady=(12, 14))
+                goal.grid(row=2, column=0, columnspan=2, sticky="nsew",
+                          padx=(0, 6), pady=(0, 14))
+                online_card.grid(row=2, column=2, sticky="nsew", padx=6,
+                                 pady=(0, 14))
+                recent.grid(row=2, column=3, sticky="nsew", padx=(6, 0),
+                            pady=(0, 14))
+                guide.grid(row=3, column=0, columnspan=4, sticky="nsew",
+                           pady=(0, 14))
+                manual.grid(row=4, column=0, columnspan=4, sticky="nsew")
+
+        self._layout_home = layout_home
+        body.bind("<Configure>", layout_home, add="+")
 
     def _focus_entry(self):
         self.home_scroll.canvas.yview_moveto(1.0)
         self.app.root.update_idletasks()
         self.entry.amount.focus_set()
 
-    def _auto_state(self):
-        k = self.app.kassa
-        on = k.get_setting("ocr_on", "1") == "1"
-        cash = parse_region(k.get_setting("ocr_cash", ""))
-        bank = parse_region(k.get_setting("ocr_bank", ""))
-        if not self.app.in_game:
-            return ("idle", "Жду игру",
-                    "Запусти GTA V — я сам найду деньги на экране и начну считать. "
-                    "Настраивать ничего не нужно.")
-        if not on:
-            return ("off", "Автоматический учёт выключен",
-                    "Включи его — и баланс будет обновляться сам.")
-        if self.app.ocr_warn:
-            names = " и ".join("наличные" if a == "cash" else "банк"
-                               for a in self.app.ocr_warn)
-            return ("warn", f"Не читается: {names}",
-                    "Числа в выбранной области не распознаются. Если HUD переехал — "
-                    "«Точная настройка» → «Вернуться к авто-режиму» или выбери "
-                    "область заново.")
-        if cash or bank:
-            what = []
-            if cash:
-                what.append("наличные")
-            if bank:
-                what.append("банк")
-            text = ("Слежу за: " + " и ".join(what) + ", и за сообщениями игры. "
-                    "Когда баланс меняется, записываю приход или расход с "
-                    "причиной — ничего нажимать не надо.")
-            if self.app.last_ocr_at:
-                text += f" Последнее чтение: {self.app.last_ocr_at:%H:%M:%S}."
-            return ("on", "Считаю деньги автоматически", text)
-        return ("search", "Ищу деньги на экране…",
-                "Смотрю левый нижний угол. Обычно хватает пары секунд. "
-                "Если не находит — нажми «Проверить сейчас».")
+    def _quick_op(self, kind):
+        self.entry.kind.set(kind)
+        self.entry.sync_cats()
+        self._focus_entry()
 
-    def _update_auto_status(self):
-        state, title, text = self._auto_state()
-        colors = {"idle": C_DIM, "off": C_AMBER, "on": C_GREEN,
-                  "search": C_ACCENT, "warn": C_RED}
-        self.auto_dot.config(fg=colors[state])
-        self.auto_title.config(text=title)
-        self.auto_text.config(text=text)
-        self.auto_btn.config(
-            text="Открыть настройки" if state == "idle"
-            else "Включить" if state == "off" else "Проверить сейчас")
-        if state == "on":
-            self.auto_note.config(fg=C_GREEN)
+    def _open_transfer(self):
+        root = self.app.root
+        d, dbody = make_modal_window(root, "Перевод / Банкомат",
+                                     lambda: close_modal(d, root), topmost=True)
+        d.resizable(False, False)
+        outer, frm = card(dbody, 20)
+        outer.pack(fill="both", expand=True)
+        ttk.Label(frm, text="Перевод между своими счетами",
+                  style="Card.TLabel", font=(F, 15, "bold")).pack(anchor="w")
+        ttk.Label(frm, text="Наличные ↔ Банк (банкомат). Перевод нейтрален: "
+                            "доходы и расходы не меняются.",
+                  style="CardDim.TLabel").pack(anchor="w", pady=(2, 12))
+        ttk.Label(frm, text="Сумма, $", style="CardMuted.TLabel").pack(anchor="w")
+        amount_var = tk.StringVar()
+        ttk.Entry(frm, textvariable=amount_var, width=20).pack(
+            anchor="w", pady=(4, 10))
+        ttk.Label(frm, text="Откуда", style="CardMuted.TLabel").pack(anchor="w")
+        from_var = tk.StringVar(value="cash")
+        Segmented(frm, (("cash", "Наличные"), ("bank", "Банк")), from_var,
+                  bg=C_CARD).pack(anchor="w", pady=(4, 10))
+        ttk.Label(frm, text="Куда", style="CardMuted.TLabel").pack(anchor="w")
+        to_var = tk.StringVar(value="bank")
+        Segmented(frm, (("cash", "Наличные"), ("bank", "Банк")), to_var,
+                  bg=C_CARD).pack(anchor="w", pady=(4, 0))
 
-    def _auto_action(self):
-        state = self._auto_state()[0]
-        if state == "idle":
-            self.show_page("settings")
-        elif state == "off":
-            self.ocr_var.set(True)
-            self._on_ocr_toggle()
-            self._test_auto()
-        else:
-            self._test_auto()
+        def save():
+            raw = "".join(c for c in amount_var.get() if c.isdigit())
+            amount = int(raw or 0)
+            if amount <= 0:
+                messagebox.showerror(APP, "Впиши сумму перевода.", parent=d)
+                return
+            if from_var.get() == to_var.get():
+                messagebox.showerror(APP, "Выбери разные счета для перевода.",
+                                     parent=d)
+                return
+            self.app.kassa.add_transfer(amount, from_var.get(), to_var.get())
+            self.app.after_change()
+            close_modal(d, root)
+            self.app.toast(f"Перевод {fmt(amount)} $ выполнен", C_GREEN)
+
+        bf = tk.Frame(frm, bg=C_CARD)
+        bf.pack(fill="x", pady=(16, 0))
+        RButton(bf, text="Перевести", style="Accent.TButton",
+                command=save).pack(side="right")
+        RButton(bf, text="Отмена",
+                command=lambda: close_modal(d, root)).pack(side="right", padx=(0, 8))
+        OpForm._center(d)
+        apply_dark_window_style(d, appwindow=False)
+        d.bind("<Return>", lambda _e: save())
+        d.grab_set()
+        d.focus_force()
+
+    def _update_side_card(self):
+        if not hasattr(self, "side_server_var"):
+            return
+        if hasattr(self, "profile_var"):
+            try:
+                self.profile_var.set(self.app.profile_name or "Профиль")
+            except Exception:
+                pass
+        server = config_get("default_server_id", "RU1")
+        try:
+            self.side_server_var.set(MARKET_SERVER_LABEL.get(server, server))
+        except Exception:
+            pass
+
+    def _update_online_summary(self):
+        if not hasattr(self, "home_online_today"):
+            return
+        k, app = self.app.kassa, self.app
+        today = date.today()
+        try:
+            _, secs = k.online_day(today)
+            month_secs = k.online_seconds_between(
+                today.replace(day=1), today + timedelta(days=1))
+        except Exception:
+            secs = month_secs = 0.0
+        active_hour = float(getattr(app, "_active_hour_secs", 0.0) or 0.0)
+        hour_min = min(60, int(round(active_hour / 60.0)))
+        self.home_online_today.config(text=f"Сегодня: {fmt_duration(secs)}")
+        self.home_online_hour.config(text=f"За час: {hour_min} / 60 мин")
+        self.home_online_month.config(text=f"За месяц: {fmt_duration(month_secs)}")
 
     def _edit_balances(self):
         root = self.app.root
@@ -10613,7 +9169,8 @@ class MainWindow:
         outer.pack(fill="both", expand=True)
         ttk.Label(frm, text="Сколько денег сейчас", style="Card.TLabel",
                   font=(F, 15, "bold")).pack(anchor="w", pady=(0, 4))
-        ttk.Label(frm, text="Обычно это не нужно: программа берёт баланс из игры.",
+        ttk.Label(frm, text="Введи суммы вручную — они будут использоваться как "
+                           "текущий баланс.",
                   style="CardDim.TLabel").pack(anchor="w", pady=(0, 12))
         fields = {}
         for key, label in (("cash", "Наличные"), ("bank", "Банк")):
@@ -10697,29 +9254,53 @@ class MainWindow:
         self._draw_goal_bar()
 
     def _update_last_op(self):
-        if not hasattr(self, "last_op_lbl"):
+        if getattr(self, "_lite", False):
             return
-        row = self.app.kassa.last_op()
-        if not row:
-            text = "Последняя операция: пока нет записей."
-        else:
-            raw_ts = row["ts"] or ""
-            when = (f"{raw_ts[8:10]}.{raw_ts[5:7]} {raw_ts[11:16]}"
-                    if len(raw_ts) >= 16 else raw_ts)
-            if row["kind"] == "in":
-                kind, sign = "Доход", "+"
-            else:
-                kind, sign = "Расход", "−"
+        box = getattr(self, "recent_box", None)
+        if box is None:
+            return
+        try:
+            if not box.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        try:
+            rows = self.app.kassa.ops(limit=8)
+        except Exception:
+            rows = []
+        sig = (id(self.app.kassa), tuple(
+            (r["id"], r["kind"], r["amount"], r["category"], r["item"],
+             r["ts"]) for r in rows))
+        if sig == getattr(self, "_last_op_sig", None) and box.winfo_children():
+            return
+        self._last_op_sig = sig
+        for child in box.winfo_children():
+            child.destroy()
+        if not rows:
+            tk.Label(box, text="Пока нет операций.\nЗапиши первую в форме ниже.",
+                     bg=C_CARD, fg=C_MUTED, font=(F, 11), justify="left",
+                     anchor="w", wraplength=200).pack(anchor="w", pady=(4, 0))
+            return
+        for row in rows:
+            line = tk.Frame(box, bg=C_CARD)
+            line.pack(fill="x", pady=2)
+            kind = row["kind"]
+            sign = "+" if kind == "in" else "−"
+            color = C_GREEN if kind == "in" else C_RED
+            tk.Label(line, text=f"{sign}{fmt(row['amount'])} $", bg=C_CARD,
+                     fg=color, font=(F, 11, "bold")).pack(side="left")
             cat = row["category"] or ""
-            item = (row["item"] or "").strip()
-            parts = [when, f"{kind} {sign}{fmt(row['amount'])} $",
-                     cat or "Без категории"]
-            # «Авто • Авто» → «Авто»: не повторяем описание, если оно = категории.
-            if item and wiki_image_key(item) != wiki_image_key(cat):
-                parts.append(item)
-            parts.append("Наличные" if row["account"] == "cash" else "Банк")
-            text = "Последняя операция: " + "  ·  ".join(parts)
-        self.last_op_lbl.config(text=text)
+            item = row["item"] or ""
+            label = cat or item or ("Доход" if kind == "in" else "Расход")
+            if item and cat and wiki_image_key(item) != wiki_image_key(cat):
+                label = f"{cat} · {item}"
+            raw_ts = row["ts"] or ""
+            when = f"{raw_ts[8:10]}.{raw_ts[5:7]}" if len(raw_ts) >= 10 else ""
+            if when:
+                tk.Label(line, text=when, bg=C_CARD, fg=C_DIM,
+                         font=(F, 9)).pack(side="right", padx=(6, 0))
+            tk.Label(line, text=label, bg=C_CARD, fg=C_MUTED, font=(F, 10),
+                     anchor="e").pack(side="right")
 
     def _edit_goal(self):
         k = self.app.kassa
@@ -10825,6 +9406,230 @@ class MainWindow:
         d.grab_set()
         d.focus_force()
 
+    # --- имущество (активы) ---
+    def _build_assets(self):
+        page = tk.Frame(self.pages_host, bg=C_BG)
+        self.pages["assets"] = page
+        scroll = ScrollFrame(page)
+        scroll.pack(fill="both", expand=True, padx=(24, 10), pady=(6, 0))
+        body = tk.Frame(scroll.inner, bg=C_BG)
+        body.pack(fill="both", expand=True, padx=(0, 14), pady=(12, 24))
+        body.columnconfigure(0, weight=1)
+
+        head, hi = card(body, 18)
+        head.pack(fill="x", pady=(0, 14))
+        tk.Label(hi, text="ИМУЩЕСТВО", bg=C_CARD, fg=C_ACCENT,
+                 font=(F, 11, "bold")).pack(anchor="w")
+        tk.Label(hi, text="Транспорт, недвижимость, бизнесы и всё, что можно "
+                          "продать. Сумма активов прибавляется к общему "
+                          "капиталу на главной.",
+                 bg=C_CARD, fg=C_DIM, font=(F, 10), anchor="w",
+                 justify="left").pack(anchor="w", pady=(2, 8))
+        self.assets_total_lbl = tk.Label(hi, text="0 $", bg=C_CARD, fg=C_TEXT,
+                                         font=(F, 22, "bold"), anchor="w")
+        self.assets_total_lbl.pack(anchor="w")
+        tk.Label(hi, text="Стоимость всего имущества", bg=C_CARD, fg=C_DIM,
+                 font=(F, 10), anchor="w").pack(anchor="w", pady=(2, 10))
+        RButton(hi, text="+ Добавить имущество", style="Accent.TButton",
+                command=lambda: self._asset_dialog()).pack(anchor="w")
+
+        list_card, li = card(body, 18)
+        list_card.pack(fill="both", expand=True)
+        tk.Label(li, text="СПИСОК ИМУЩЕСТВА", bg=C_CARD, fg=C_ACCENT,
+                 font=(F, 11, "bold")).pack(anchor="w")
+        self.assets_box = tk.Frame(li, bg=C_CARD)
+        self.assets_box.pack(fill="both", expand=True, pady=(8, 0))
+        self._refresh_assets()
+
+    def _refresh_assets(self):
+        box = getattr(self, "assets_box", None)
+        if box is None:
+            return
+        try:
+            if not box.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        k = self.app.kassa
+        rows = k.assets()
+        self.assets_total_lbl.config(text=f"{fmt(k.assets_total())} $")
+        for child in box.winfo_children():
+            child.destroy()
+        if not rows:
+            tk.Label(box, text="Пока ничего не добавлено.\nДобавь машину, дом "
+                               "или бизнес — и общий капитал станет честнее.",
+                     bg=C_CARD, fg=C_MUTED, font=(F, 11), justify="left",
+                     anchor="w").pack(anchor="w", pady=(4, 0))
+            return
+        for a in rows:
+            line = tk.Frame(box, bg=C_CARD)
+            line.pack(fill="x", pady=3)
+            tk.Label(line, text=ASSET_KIND_LABEL.get(a["kind"], "Другое"),
+                     bg=C_CARD2, fg=C_ACCENT, font=(F, 9, "bold"),
+                     padx=8, pady=2).pack(side="left")
+            info = tk.Frame(line, bg=C_CARD)
+            info.pack(side="left", fill="x", expand=True, padx=(10, 0))
+            tk.Label(info, text=a["name"], bg=C_CARD, fg=C_TEXT,
+                     font=(F, 12, "bold"), anchor="w").pack(anchor="w")
+            note = (a["note"] or "").strip()
+            if note:
+                tk.Label(info, text=note, bg=C_CARD, fg=C_DIM, font=(F, 10),
+                         anchor="w").pack(anchor="w")
+            RButton(line, text="✕", style="Ghost.TButton", small=True,
+                    command=lambda i=a["id"]: self._delete_asset(i)).pack(
+                side="right")
+            RButton(line, text="Изменить", style="Ghost.TButton", small=True,
+                    command=lambda row=a: self._asset_dialog(row)).pack(
+                side="right", padx=(0, 6))
+            tk.Label(line, text=f"{fmt(a['value'])} $", bg=C_CARD, fg=C_TEXT,
+                     font=(F, 13, "bold")).pack(side="right", padx=(0, 12))
+
+    def _delete_asset(self, asset_id):
+        if not messagebox.askyesno(APP, "Удалить это имущество из списка?",
+                                   parent=self.app.root):
+            return
+        self.app.kassa.delete_asset(asset_id)
+        self.app.after_change()
+        self.app.toast("Имущество удалено", C_AMBER)
+
+    def _asset_dialog(self, asset=None):
+        k = self.app.kassa
+        root = self.app.root
+        editing = asset is not None
+        d, dbody = make_modal_window(root, "Имущество",
+                                     lambda: close_modal(d, root))
+        d.resizable(False, False)
+        outer, frm = card(dbody, 20)
+        outer.pack(fill="both", expand=True)
+        ttk.Label(frm, text="Изменить имущество" if editing else "Добавить имущество",
+                  style="Card.TLabel", font=(F, 15, "bold")).pack(anchor="w")
+        ttk.Label(frm, text="Стоимость прибавляется к общему капиталу на главной.",
+                  style="CardDim.TLabel").pack(anchor="w", pady=(2, 12))
+        kind_var = tk.StringVar(value=asset["kind"] if editing else "vehicle")
+        if kind_var.get() not in ASSET_KIND_LABEL:
+            kind_var.set("other")
+        ttk.Label(frm, text="Тип", style="CardMuted.TLabel").pack(anchor="w")
+        Segmented(frm, ASSET_KINDS, kind_var, bg=C_CARD).pack(anchor="w",
+                                                              pady=(4, 10))
+        name_var = tk.StringVar(value=asset["name"] if editing else "")
+        value_var = tk.StringVar(
+            value=str(asset["value"]) if editing else "")
+        note_var = tk.StringVar(value=(asset["note"] or "") if editing else "")
+        for caption, var, width in (("Название", name_var, 34),
+                                    ("Стоимость, $", value_var, 16),
+                                    ("Заметка", note_var, 34)):
+            line = tk.Frame(frm, bg=C_CARD)
+            line.pack(fill="x", pady=4)
+            ttk.Label(line, text=caption, style="CardMuted.TLabel",
+                      width=16).pack(side="left")
+            ttk.Entry(line, textvariable=var, width=width).pack(side="left")
+
+        def save():
+            name = name_var.get().strip()
+            digits = "".join(ch for ch in value_var.get() if ch.isdigit())
+            value = int(digits) if digits else 0
+            if not name or value <= 0:
+                messagebox.showinfo(APP,
+                                    "Укажи название и стоимость больше нуля.",
+                                    parent=d)
+                return
+            if editing:
+                k.update_asset(asset["id"], kind_var.get(), name, value,
+                               note_var.get())
+            else:
+                k.add_asset(kind_var.get(), name, value, note_var.get())
+            close_modal(d, root)
+            self.app.after_change()
+            self.app.toast("Имущество сохранено", C_GREEN)
+
+        bf = tk.Frame(frm, bg=C_CARD)
+        bf.pack(fill="x", pady=(16, 0))
+        RButton(bf, text="Сохранить", style="Accent.TButton",
+                command=save).pack(side="right")
+        RButton(bf, text="Отмена",
+                command=lambda: close_modal(d, root)).pack(side="right",
+                                                           padx=(0, 8))
+        OpForm._center(d)
+        apply_dark_window_style(d, appwindow=False)
+        try:
+            d.transient(self.app.root)
+        except tk.TclError:
+            pass
+        d.bind("<Return>", lambda _e: save())
+        d.bind("<Escape>", lambda _e: close_modal(d, root))
+        d.grab_set()
+        d.focus_force()
+
+    def notify_recurring(self):
+        """Напоминание о регулярных платежах: один тост в день на каждый срок."""
+        k = self.app.kassa
+        try:
+            items = json.loads(k.get_setting("helper_recurring", "[]") or "[]")
+        except (ValueError, TypeError):
+            items = []
+        if not isinstance(items, list):
+            return
+        today = date.today().isoformat()
+        try:
+            seen = json.loads(
+                k.get_setting("helper_recurring_seen", "{}") or "{}")
+        except (ValueError, TypeError):
+            seen = {}
+        if not isinstance(seen, dict) or seen.get("date") != today:
+            seen = {"date": today, "ids": []}
+        due = [it for it in items if isinstance(it, dict)
+               and it.get("next_date") and str(it["next_date"]) <= today]
+        fresh = [it for it in due if str(it.get("id")) not in seen["ids"]]
+        if fresh:
+            first = fresh[0]
+            amount = fmt(int(first.get("amount") or 0))
+            word = "пришло" if first.get("kind") == "in" else "пора оплатить"
+            more = f" и ещё {len(fresh) - 1}" if len(fresh) > 1 else ""
+            self.app.toast(
+                f"Регулярный платёж: {word} «{first.get('name', '')}» {amount} ${more}",
+                C_AMBER)
+            seen["ids"] = list(seen.get("ids") or []) + [
+                str(it.get("id")) for it in fresh]
+            k.set_setting("helper_recurring_seen",
+                          json.dumps(seen, ensure_ascii=False))
+        cb = getattr(self, "helper_refresh_recurring", None)
+        if callable(cb):
+            try:
+                cb()
+            except Exception:
+                pass
+
+    # --- калькулятор и таймеры (helper_tools) ---
+    def _build_calc(self):
+        page = tk.Frame(self.pages_host, bg=C_BG)
+        self.pages["calc"] = page
+        import helper_tools
+        helper_tools.build_calculator(self, page, sys.modules[__name__])
+
+    def _build_tools(self):
+        page = tk.Frame(self.pages_host, bg=C_BG)
+        self.pages["tools"] = page
+        import helper_tools
+        helper_tools.build_timers(self, page, sys.modules[__name__])
+
+    def _build_guide(self):
+        page = tk.Frame(self.pages_host, bg=C_BG)
+        self.pages["guide"] = page
+        import wiki_helper
+        wiki_helper.build_guide(self, page, sys.modules[__name__])
+
+    def _build_fletcher(self):
+        page = tk.Frame(self.pages_host, bg=C_BG)
+        self.pages["fletcher"] = page
+        import fletcher_helper
+        fletcher_helper.build_fletcher(self, page, sys.modules[__name__])
+
+    def _build_bp(self):
+        page = tk.Frame(self.pages_host, bg=C_BG)
+        self.pages["bp"] = page
+        import bp_helper
+        bp_helper.build_bp(self, page, sys.modules[__name__])
+
     # --- история ---
     def _build_logs(self):
         page = tk.Frame(self.pages_host, bg=C_BG)
@@ -10834,39 +9639,58 @@ class MainWindow:
 
         bar = tk.Frame(body, bg=C_BG)
         bar.pack(fill="x", pady=(0, 10))
+        bar_left = tk.Frame(bar, bg=C_BG)
+        bar_left.pack(side="left")
         self.range_var = tk.StringVar(value=RANGES[0])
-        Segmented(bar, [(r, r) for r in RANGES], self.range_var,
+        Segmented(bar_left, [(r, r) for r in RANGES], self.range_var,
                   command=self.refresh, bg=C_BG).pack(side="left")
-        ttk.Label(bar, text="Поиск", style="Muted.TLabel").pack(side="left",
-                                                                 padx=(20, 0))
+        bar_right = tk.Frame(bar, bg=C_BG)
+        bar_right.pack(side="left", padx=(20, 0))
+        ttk.Label(bar_right, text="Поиск", style="Muted.TLabel").pack(side="left")
         self.search_var = tk.StringVar()
-        search = ttk.Entry(bar, textvariable=self.search_var, width=24)
+        search = ttk.Entry(bar_right, textvariable=self.search_var, width=24)
         search.pack(side="left", padx=(8, 0))
         search.bind("<Return>", lambda e: self.refresh())
-        ttk.Label(bar, text="по предмету или категории", style="Muted.TLabel").pack(
-            side="left", padx=(8, 0))
+        ttk.Label(bar_right, text="по предмету или категории",
+                  style="Muted.TLabel").pack(side="left", padx=(8, 0))
+        _stack_on_narrow(bar, [
+            (bar_left, dict(side="left"), dict(side="top", anchor="w")),
+            (bar_right, dict(side="left", padx=(20, 0)),
+             dict(side="top", anchor="w", pady=(8, 0))),
+        ], 740)
 
         filters = tk.Frame(body, bg=C_BG)
         filters.pack(fill="x", pady=(0, 10))
+        fk = tk.Frame(filters, bg=C_BG)
+        fk.pack(side="left")
         history_all_cats = "Все категории"
         self.history_kind_var = tk.StringVar(value="all")
-        Segmented(filters, [("all", "Все"), ("in", "Доходы"), ("out", "Расходы")],
+        Segmented(fk, [("all", "Все"), ("in", "Доходы"), ("out", "Расходы")],
                   self.history_kind_var, command=self._load_logs, bg=C_BG).pack(
             side="left")
-        ttk.Label(filters, text="Счёт", style="Muted.TLabel").pack(
-            side="left", padx=(14, 0))
+        fa = tk.Frame(filters, bg=C_BG)
+        fa.pack(side="left", padx=(14, 0))
+        ttk.Label(fa, text="Счёт", style="Muted.TLabel").pack(side="left")
         self.history_account_var = tk.StringVar(value="all")
-        Segmented(filters, [("all", "Все"), ("cash", "Наличные"),
-                            ("bank", "Банк")], self.history_account_var,
+        Segmented(fa, [("all", "Все"), ("cash", "Наличные"),
+                       ("bank", "Банк")], self.history_account_var,
                   command=self._load_logs, bg=C_BG).pack(side="left", padx=(6, 0))
-        ttk.Label(filters, text="Категория", style="Muted.TLabel").pack(
-            side="left", padx=(14, 0))
+        fc = tk.Frame(filters, bg=C_BG)
+        fc.pack(side="left", padx=(14, 0))
+        ttk.Label(fc, text="Категория", style="Muted.TLabel").pack(side="left")
         self.history_cat_var = tk.StringVar(value=history_all_cats)
         self.history_all_cats = history_all_cats
-        self.history_cat_cb = Select(filters, self.history_cat_var,
+        self.history_cat_cb = Select(fc, self.history_cat_var,
                                      [history_all_cats], command=self._load_logs,
                                      width=168, height=30, bg=C_BG)
         self.history_cat_cb.pack(side="left", padx=(6, 0))
+        _stack_on_narrow(filters, [
+            (fk, dict(side="left"), dict(side="top", anchor="w")),
+            (fa, dict(side="left", padx=(14, 0)),
+             dict(side="top", anchor="w", pady=(6, 0))),
+            (fc, dict(side="left", padx=(14, 0)),
+             dict(side="top", anchor="w", pady=(6, 0))),
+        ], 740)
         self._history_job = None
         self._history_token = 0
         self._history_rows = []
@@ -10874,29 +9698,24 @@ class MainWindow:
         actions = tk.Frame(body, bg=C_BG)
         actions.pack(fill="x", pady=(0, 10))
         # Компактные кнопки в один ряд: все 8 подписей помещаются целиком.
-        RButton(actions, text="+ Добавить", style="Accent.TButton", small=True,
-                   command=self.app.open_op).pack(side="right")
-        RButton(actions, text="Удалить", style="Danger.TButton", small=True,
-                   command=self._delete_selected).pack(side="right", padx=(0, 6))
-        self.select_all_btn = RButton(actions, text="Выбрать все",
-                                      style="Ghost.TButton", small=True,
-                                      command=self._toggle_select_all)
-        self.select_all_btn.pack(side="right", padx=(0, 6))
-        RButton(actions, text="Изменить", small=True,
-                   command=self._edit_selected).pack(side="right", padx=(0, 6))
-        RButton(actions, text="Экспорт в Excel", style="Ghost.TButton",
-                   small=True, command=self._export).pack(side="right",
-                                                          padx=(0, 6))
-        RButton(actions, text="Импорт покупок", style="Ghost.TButton",
-                   small=True, command=self.app.import_countdown).pack(
-            side="right", padx=(0, 6))
-        RButton(actions, text="Экспорт CSV", style="Ghost.TButton", small=True,
-                   command=self._export_history_csv).pack(side="right",
-                                                          padx=(0, 6))
-        self.live_import_btn = RButton(actions, text="Авто-импорт (F8)",
-                                       style="Ghost.TButton", small=True,
-                                       command=self.app.toggle_live_import)
-        self.live_import_btn.pack(side="right", padx=(0, 6))
+        self._logs_action_btns = []
+
+        def log_btn(text, style, command, lite_ok=True, padx=(0, 6)):
+            btn = RButton(actions, text=text, style=style, small=True,
+                          command=command)
+            btn.pack(side="right", padx=padx)
+            self._logs_action_btns.append((btn, lite_ok, padx))
+            return btn
+
+        log_btn("+ Добавить", "Accent.TButton", self.app.open_op, padx=0)
+        log_btn("Удалить", "Danger.TButton", self._delete_selected)
+        self.select_all_btn = log_btn("Выбрать все", "Ghost.TButton",
+                                      self._toggle_select_all, lite_ok=False)
+        log_btn("Изменить", "TButton", self._edit_selected)
+        log_btn("Экспорт в Excel", "Ghost.TButton", self._export,
+                lite_ok=False)
+        log_btn("Экспорт CSV", "Ghost.TButton", self._export_history_csv,
+                lite_ok=False)
 
         table_card, ti = card(body, 2)
         table_card.pack(fill="both", expand=True)
@@ -10920,8 +9739,12 @@ class MainWindow:
         self.tree.tag_configure("out", foreground=C_RED)
         self.tree.tag_configure("good", foreground=C_GREEN)
         self.tree.tag_configure("bad", foreground=C_RED)
+        self.tree.tag_configure("hover", background=C_HOVER)
         self.tree.bind("<Double-1>", lambda e: self._edit_selected())
         self.tree.bind("<<TreeviewSelect>>", lambda e: self._update_select_btn())
+        self.tree.bind("<Motion>", self._logs_tree_hover)
+        self.tree.bind("<Leave>", self._logs_tree_leave)
+        self._logs_hover_iid = None
 
         self.logs_empty = tk.Label(ti, text="", bg=C_CARD, fg=C_MUTED,
                                    font=(F, 13), justify="center", cursor="hand2")
@@ -10933,9 +9756,6 @@ class MainWindow:
         self.logs_footer = tk.Label(footer, text="", anchor="w", bg=C_BG,
                                     fg=C_MUTED, font=(F, 11))
         self.logs_footer.pack(side="left")
-        self.live_import_lbl = tk.Label(footer, text="", anchor="w", bg=C_BG,
-                                        fg=C_MUTED, font=(F, 11))
-        self.live_import_lbl.pack(side="left", padx=(16, 0))
         self.logs_sum_out = tk.Label(footer, text="", bg=C_BG, fg=C_RED,
                                      font=(F, 11, "bold"))
         self.logs_sum_out.pack(side="right")
@@ -11019,6 +9839,7 @@ class MainWindow:
             return
         self._history_cancel_render()
         self.tree.delete(*self.tree.get_children())
+        self._logs_hover_iid = None
         if data.get("error"):
             self.logs_footer.config(text=f"Не удалось прочитать историю: {data['error']}")
             return
@@ -11077,8 +9898,9 @@ class MainWindow:
         if token != getattr(self, "_history_token", None):
             return
         if end < len(rows):
-            self._history_job = self.app.root.after(10, self._history_render_chunk)
+            self._history_job = self.app.root.after(20, self._history_render_chunk)
             return
+        gc.collect()
         self.logs_footer.config(
             text=f"Операций: {len(rows)}   ·   Ctrl+клик — выбрать несколько   ·   "
                  "двойной клик — изменить")
@@ -11086,6 +9908,40 @@ class MainWindow:
         self.logs_sum_in.config(text=f"Пришло  +{fmt(getattr(self, '_history_inc', 0))} $")
         self.logs_sum_out.config(
             text=f"Ушло  {fmt_signed_money(-getattr(self, '_history_exp', 0))}")
+
+    def _logs_tree_hover(self, event):
+        try:
+            iid = self.tree.identify_row(event.y)
+        except tk.TclError:
+            return
+        old = getattr(self, "_logs_hover_iid", None)
+        if iid == old:
+            return
+        if old:
+            try:
+                tags = tuple(t for t in self.tree.item(old, "tags") if t != "hover")
+                self.tree.item(old, tags=tags)
+            except tk.TclError:
+                pass
+        self._logs_hover_iid = iid
+        if iid:
+            try:
+                tags = tuple(self.tree.item(iid, "tags"))
+                if "hover" not in tags:
+                    self.tree.item(iid, tags=tags + ("hover",))
+            except tk.TclError:
+                pass
+
+    def _logs_tree_leave(self, _event=None):
+        old = getattr(self, "_logs_hover_iid", None)
+        if not old:
+            return
+        self._logs_hover_iid = None
+        try:
+            tags = tuple(t for t in self.tree.item(old, "tags") if t != "hover")
+            self.tree.item(old, tags=tags)
+        except tk.TclError:
+            pass
 
     def _update_select_btn(self):
         try:
@@ -11192,14 +10048,21 @@ class MainWindow:
 
         bar = tk.Frame(body, bg=C_BG)
         bar.pack(fill="x", pady=(0, 10))
+        bar_left = tk.Frame(bar, bg=C_BG)
+        bar_left.pack(side="left")
         self.stats_period_var = tk.StringVar(value="week")
-        Segmented(bar, STAT_PERIODS, self.stats_period_var,
+        Segmented(bar_left, STAT_PERIODS, self.stats_period_var,
                   command=self.refresh, bg=C_BG).pack(side="left")
-        tk.Label(bar, text="Доходы и расходы за период", bg=C_BG, fg=C_DIM,
+        tk.Label(bar_left, text="Доходы и расходы за период", bg=C_BG, fg=C_DIM,
                  font=(F, 11)).pack(side="left", padx=(12, 0))
         self.stats_rate_lbl = tk.Label(bar, text="", bg=C_BG, fg=C_GREEN,
                                        font=(F, 12, "bold"))
         self.stats_rate_lbl.pack(side="right")
+        _stack_on_narrow(bar, [
+            (bar_left, dict(side="left"), dict(side="top", anchor="w")),
+            (self.stats_rate_lbl, dict(side="right"),
+             dict(side="top", anchor="w", pady=(6, 0))),
+        ], 760)
 
         chart_card, ci = card(body)
         chart_card.pack(fill="both", expand=True, pady=(0, 14))
@@ -11920,6 +10783,7 @@ class MainWindow:
         self.market_key_editing = False
         self.market_token_seq = 0
         self.market_img_q = queue.SimpleQueue()
+        self.market_img_pending = 0
         self.market_images = None
         self._wiki_running = False
         self._wiki_retry_at = 0.0
@@ -12014,44 +10878,47 @@ class MainWindow:
         # Верхняя панель управления сервером и поиском всегда на виду.
         toolbar = tk.Frame(lc, bg=C_CARD)
         toolbar.pack(fill="x", pady=(0, 8))
-        SLabel(toolbar, text="Сервер", bg=C_CARD, fg=C_MUTED,
+        tb_left = tk.Frame(toolbar, bg=C_CARD)
+        tb_left.pack(side="left")
+        SLabel(tb_left, text="Сервер", bg=C_CARD, fg=C_MUTED,
                font=(F, 11)).pack(side="left")
         saved = config_get("default_server_id", "RU1")
         if saved not in MARKET_SERVER_LABEL:
             saved = "RU1"
         self.market_server_var = tk.StringVar(value=MARKET_SERVER_LABEL[saved])
-        ServerPicker(toolbar, self.market_server_var,
+        ServerPicker(tb_left, self.market_server_var,
                      command=self._market_server_changed, width=176, height=34,
                      bg=C_CARD,
                      emblem_cache=self.market_server_emblems).pack(
             side="left", padx=(4, 0))
         self.market_refresh_btn = RButton(
-            toolbar, text="Обновить сервер", small=True,
+            tb_left, text="Обновить сервер", small=True,
             command=self._market_refresh_current)
         self.market_refresh_btn.pack(side="left", padx=(8, 0))
+        tb_right = tk.Frame(toolbar, bg=C_CARD)
+        tb_right.pack(side="left", padx=(5, 0))
         self.market_all_btn = RButton(
-            toolbar, text="Обновить все сервера", style="Ghost.TButton",
+            tb_right, text="Обновить все сервера", style="Ghost.TButton",
             small=True, command=self._market_collect_all)
-        self.market_all_btn.pack(side="left", padx=(5, 0))
+        self.market_all_btn.pack(side="left")
         self.market_wiki_btn = RButton(
-            toolbar, text="Обновить фото-каталог", style="Ghost.TButton",
+            tb_right, text="Обновить фото-каталог", style="Ghost.TButton",
             small=True, command=self._market_wiki_refresh)
         self.market_wiki_btn.pack(side="left", padx=(5, 0))
         # Компактный статус Photo: N; фиксированная ширина не даёт длинным строкам раздвигать ряд.
-        self.market_wiki_lbl = tk.Label(toolbar, text="", bg=C_CARD,
+        self.market_wiki_lbl = tk.Label(tb_right, text="", bg=C_CARD,
                                         fg=C_DIM, font=(F, 10), width=14,
                                         anchor="e")
         self.market_wiki_lbl.pack(side="left", padx=(8, 0))
+        _stack_on_narrow(toolbar, [
+            (tb_left, dict(side="left"), dict(side="top", anchor="w")),
+            (tb_right, dict(side="left", padx=(5, 0)),
+             dict(side="top", anchor="w", pady=(6, 0))),
+        ], 880)
 
-        if ctk is not None:
-            self.market_progress = ctk.CTkProgressBar(
-                lc, corner_radius=8, height=10, fg_color="#1E2433",
-                progress_color=C_ACCENT, bg_color=C_CARD)
-            self.market_progress.set(0)
-        else:
-            self.market_progress = ttk.Progressbar(
-                lc, style="Market.Horizontal.TProgressbar", mode="determinate",
-                maximum=1, value=0)
+        self.market_progress = ttk.Progressbar(
+            lc, style="Market.Horizontal.TProgressbar", mode="determinate",
+            maximum=1, value=0)
         self.market_progress.pack(fill="x", pady=(2, 4))
         status_row = tk.Frame(lc, bg=C_CARD)
         status_row.pack(fill="x", pady=(0, 6))
@@ -12068,7 +10935,9 @@ class MainWindow:
         self.market_filter_var = tk.StringVar(value="all")
         chips = tk.Frame(lc, bg=C_CARD)
         chips.pack(fill="x", pady=(0, 8))
-        Segmented(chips, [(key, label) for key, label, _cats in MARKET_FILTERS],
+        chips_left = tk.Frame(chips, bg=C_CARD)
+        chips_left.pack(side="left")
+        Segmented(chips_left, [(key, label) for key, label, _cats in MARKET_FILTERS],
                   self.market_filter_var, command=self._market_filter_changed,
                   bg=C_CARD).pack(side="left")
         search_box = tk.Frame(chips, bg=C_CARD)
@@ -12084,6 +10953,11 @@ class MainWindow:
         self.market_search_entry.bind("<Return>", self._market_search)
         RButton(search_box, text="✕", style="Ghost.TButton", small=True,
                 command=self._market_reset_search).pack(side="left", padx=(4, 0))
+        _stack_on_narrow(chips, [
+            (chips_left, dict(side="left"), dict(side="top", anchor="w")),
+            (search_box, dict(side="right"),
+             dict(side="top", anchor="w", pady=(6, 0))),
+        ], 880)
 
         # Подфильтры «Одежды»: плавно раскрываются под чипсами и сбрасываются
         # при уходе на другой раздел.
@@ -12155,6 +11029,7 @@ class MainWindow:
             lambda e: self._market_tree_wheel(self.market_tree, e))
         self.market_tree.tag_configure("even", background=C_ROW_ALT)
         self.market_tree.tag_configure("odd", background=C_CARD)
+        self.market_tree.tag_configure("hover", background=C_HOVER)
         self.market_empty = tk.Label(
             self.market_table_box, text="", bg=C_CARD, fg=C_MUTED,
             font=(F, 12), justify="center")
@@ -12163,6 +11038,9 @@ class MainWindow:
         self.market_tree.bind("<Double-1>", self._market_tree_double_click)
         self.market_tree.bind("<Return>", self._market_tree_enter)
         self.market_tree.bind("<KP_Enter>", self._market_tree_enter)
+        self.market_tree.bind("<Motion>", self._market_tree_hover)
+        self.market_tree.bind("<Leave>", self._market_tree_leave)
+        self._market_hover_iid = None
 
         # Нижняя подпись внутри прокручиваемой области — не обрезается.
         footer = tk.Frame(body, bg=C_BG)
@@ -12234,6 +11112,7 @@ class MainWindow:
 
     def _market_server_changed(self, _value=None):
         config_set("default_server_id", self._market_server())
+        self._update_side_card()
         self._market_load()
 
     def _market_filter_changed(self):
@@ -12624,6 +11503,7 @@ class MainWindow:
         self.market_table_note.config(text=note)
 
         self.market_tree.delete(*self.market_tree.get_children())
+        self._market_hover_iid = None
         if not rows:
             self.market_empty.config(
                 text=("Ничего не найдено по запросу.\n"
@@ -12639,7 +11519,7 @@ class MainWindow:
         if self.market_selected_key not in {
                 (r.get("item_name"), r.get("category")) for r in rows}:
             self.market_selected_key = None
-        # Таблица уже пустая; строки вставляем порциями по 150 через after(20/5),
+        # Таблица уже пустая; строки вставляем порциями через after(20),
         # чтобы открытие каталога не подвешивало окно.
         self.market_render_job = self.app.root.after(20, self._market_render_chunk)
 
@@ -12679,7 +11559,9 @@ class MainWindow:
             self._market_select_initial()
         if end < len(rows):
             self.market_render_job = self.app.root.after(
-                5, self._market_render_chunk)
+                20, self._market_render_chunk)
+        else:
+            gc.collect()
 
     def _market_select_initial(self):
         if not self.market_rows:
@@ -12853,6 +11735,40 @@ class MainWindow:
             if 0 <= index < len(self.market_rows):
                 self._market_open_detail(self.market_rows[index])
         return "break"
+
+    def _market_restore_row_tag(self, iid):
+        if not iid:
+            return
+        try:
+            index = int(iid)
+        except (TypeError, ValueError):
+            return
+        try:
+            self.market_tree.item(
+                iid, tags=("even" if index % 2 == 0 else "odd",))
+        except tk.TclError:
+            pass
+
+    def _market_tree_hover(self, event):
+        try:
+            iid = self.market_tree.identify_row(event.y)
+        except tk.TclError:
+            return
+        old = getattr(self, "_market_hover_iid", None)
+        if iid == old:
+            return
+        self._market_restore_row_tag(old)
+        self._market_hover_iid = iid
+        if iid:
+            try:
+                self.market_tree.item(iid, tags=("hover",))
+            except tk.TclError:
+                pass
+
+    def _market_tree_leave(self, _event=None):
+        old = getattr(self, "_market_hover_iid", None)
+        self._market_hover_iid = None
+        self._market_restore_row_tag(old)
 
     def _market_showcase_bg(self, width=264, height=296):
         """Фон витрины товара: 2x PIL-рендер, скругление 14 px, HUD-рамка и свечение."""
@@ -13070,6 +11986,44 @@ class MainWindow:
                 except tk.TclError:
                     pass
             best_index += 1
+        elif category == "vehicles":
+            wiki_price = int(row.get("wiki_price") or 0)
+            wiki_currency = row.get("wiki_currency") or ""
+            v_class = str(row.get("vehicle_class") or "").strip()
+            v_speed = str(row.get("max_speed") or "").strip()
+            v_trunk = str(row.get("trunk") or "").strip()
+            v_fuel = str(row.get("fuel") or "").strip()
+            if not wiki_price:
+                try:
+                    found = self.app.kassa.db.execute(
+                        "SELECT wiki_price, wiki_currency, vehicle_class, "
+                        "max_speed, trunk, fuel FROM wiki_images_map "
+                        "WHERE name_key=?", (wiki_image_key(name),)).fetchone()
+                    if found:
+                        wiki_price = int(found["wiki_price"] or 0)
+                        wiki_currency = found["wiki_currency"] or ""
+                        v_class = v_class or str(found["vehicle_class"] or "")
+                        v_speed = v_speed or str(found["max_speed"] or "")
+                        v_trunk = v_trunk or str(found["trunk"] or "")
+                        v_fuel = v_fuel or str(found["fuel"] or "")
+                except Exception:
+                    pass
+            if v_class or sub_type:
+                spec_row(best_index, "Класс", v_class or sub_type)
+                best_index += 1
+            if v_speed and v_speed not in ("0", "None"):
+                spec_row(best_index, "Макс. скорость", f"{v_speed} км/ч")
+                best_index += 1
+            if v_trunk and v_trunk not in ("0", "None"):
+                spec_row(best_index, "Багажник", f"{v_trunk} кг")
+                best_index += 1
+            if v_fuel:
+                spec_row(best_index, "Тип топлива", v_fuel)
+                best_index += 1
+            spec_row(best_index, "Гос. цена (Wiki)",
+                     fmt_wiki_price(wiki_price, wiki_currency),
+                     C_ACCENT if wiki_price else None)
+            best_index += 1
         self.market_detail_best_range = spec_row(
             best_index, "Лучшая разница по серверам", "Сравниваю…")
 
@@ -13107,6 +12061,11 @@ class MainWindow:
         Toggle(cmp_head, "Скрыть серверы без продаж",
                self.market_detail_hide_var,
                command=self._market_compare_render, bg=C_CARD).pack(side="right")
+        tk.Label(ci, text="Серверы изолированы: цены на других серверах — "
+                          "только для справки, перенести товар между ними "
+                          "нельзя.",
+                 bg=C_CARD, fg=C_DIM, font=(F, 9), anchor="w",
+                 justify="left", wraplength=820).pack(fill="x", pady=(4, 0))
         self.market_detail_summary = tk.Label(
             ci, text=f"Сравниваю «{name}» по серверам…", bg=C_CARD, fg=C_MUTED,
             font=(F, 10), anchor="w", justify="left", wraplength=820)
@@ -13341,7 +12300,8 @@ class MainWindow:
         cheapest = min(prices) if prices else 0
         priciest = max(prices) if prices else 0
         shown = 0
-        for code, city in MARKET_SERVERS:
+        ordered = sorted(MARKET_SERVERS, key=lambda s: 0 if s[0] == server else 1)
+        for code, city in ordered:
             row = rows_map.get(code)
             if row is None and hide_empty:
                 continue
@@ -13499,9 +12459,16 @@ class MainWindow:
                 pass
 
         try:
-            self.market_images.load_async(urls, size, category or "items", None, done)
+            self.market_img_pending = getattr(
+                self, "market_img_pending", 0) + 1
+            self.market_images.load_async(urls, size, category or "items",
+                                          None, done)
+            if getattr(self, "market_img_job", None) is None:
+                self.market_img_job = self.app.root.after(
+                    40, self._market_poll_images)
         except Exception:
-            pass
+            self.market_img_pending = max(
+                0, getattr(self, "market_img_pending", 0) - 1)
 
     @staticmethod
     def _market_photo_for_label(image, box, found, contain=False):
@@ -13559,6 +12526,8 @@ class MainWindow:
             except queue.Empty:
                 break
             processed += 1
+            self.market_img_pending = max(
+                0, getattr(self, "market_img_pending", 0) - 1)
             if label is None:
                 continue
             try:
@@ -13585,8 +12554,11 @@ class MainWindow:
             except Exception:
                 pass
         try:
-            if self.app.root.winfo_exists():
-                self.market_img_job = self.app.root.after(50, self._market_poll_images)
+            if self.app.root.winfo_exists() and (
+                    processed >= 24
+                    or getattr(self, "market_img_pending", 0) > 0):
+                self.market_img_job = self.app.root.after(
+                    50, self._market_poll_images)
         except tk.TclError:
             pass
 
@@ -14471,9 +13443,17 @@ class MainWindow:
                         "Запускать трекинг автоматически при старте GTA5.exe")],
                   self.game_mode_var, command=self._on_game_mode,
                   bg=C_CARD).pack(anchor="w")
+        SLabel(pi, text="ВИД ПРОГРАММЫ", bg=C_CARD, fg=C_MUTED,
+               font=(F, 11)).pack(anchor="w", pady=(12, 4))
+        self.lite_var = tk.BooleanVar(
+            value=k.get_setting("lite_mode", "0") == "1")
+        check_button(pi, "Упрощённый режим — только база: обзор, операции, "
+                         "настройки", self.lite_var,
+                     self._on_lite_toggle).pack(anchor="w")
 
         # оверлей
         oc, oi = card(box)
+        self.overlay_card = oc
         oc.pack(fill="x", pady=(0, 14))
         SLabel(oi, text="КАРТИНКА ПОВЕРХ ИГРЫ", bg=C_CARD, fg=C_DIM,
                  font=(F, 11, "bold")).pack(anchor="w")
@@ -14481,7 +13461,7 @@ class MainWindow:
                           "играть: клики проходят сквозь него.",
                  bg=C_CARD, fg=C_MUTED, font=(F, 11), justify="left",
                  wraplength=700).pack(anchor="w", pady=(2, 10))
-        self.overlay_var = tk.BooleanVar(value=k.get_setting("overlay_on", "1") == "1")
+        self.overlay_var = tk.BooleanVar(value=k.get_setting("overlay_on", "0") == "1")
         check_button(oi, "Показывать баланс в игре", self.overlay_var,
                      self._on_overlay_toggle).pack(anchor="w")
         self.overlay_only_game_var = tk.BooleanVar(
@@ -14524,157 +13504,9 @@ class MainWindow:
                  bg=C_CARD, fg=C_DIM, font=(F, 10), justify="left",
                  wraplength=700).pack(anchor="w", pady=(8, 0))
 
-        # автозачёт
-        ac, ai = card(box)
-        ac.pack(fill="x", pady=(0, 14))
-        SLabel(ai, text="АВТОМАТИЧЕСКИЙ УЧЁТ", bg=C_CARD, fg=C_DIM,
-                 font=(F, 11, "bold")).pack(anchor="w")
-        SLabel(ai, text="Программа смотрит на левый нижний угол экрана и сама "
-                          "записывает приход и расход. В память игры не лезет — "
-                          "это безопасно.",
-                 bg=C_CARD, fg=C_MUTED, font=(F, 11), wraplength=700,
-                 justify="left").pack(anchor="w", pady=(2, 10))
-        self.ocr_var = tk.BooleanVar(value=k.get_setting("ocr_on", "1") == "1")
-        check_button(ai, "Считать деньги с экрана автоматически", self.ocr_var,
-                     self._on_ocr_toggle).pack(anchor="w")
-        self.balance_poll_var = tk.BooleanVar(value=balance_poll_enabled(k))
-        check_button(ai, "Резервный поллинг баланса (если дельта вырезана "
-                         "в Redux-модах)", self.balance_poll_var,
-                     self._on_balance_poll_toggle).pack(anchor="w", pady=(6, 0))
-        SLabel(ai, text="Резервный поллинг — это страховка, а не основной "
-                        "метод: раз в ~1.8 с программа сравнивает картинку "
-                        "зоны баланса и читает цифры только когда она "
-                        "изменилась.",
-               bg=C_CARD, fg=C_DIM, font=(F, 10), wraplength=700,
-               justify="left").pack(anchor="w", pady=(2, 0))
-
-        self.settings_status = SLabel(ai, text="", bg=C_CARD, fg=C_MUTED,
-                                        font=(F, 11), wraplength=700,
-                                        justify="left", anchor="w")
-        self.settings_status.pack(anchor="w", pady=(8, 0), fill="x")
-
-        row = tk.Frame(ai, bg=C_CARD)
-        row.pack(anchor="w", pady=(10, 0))
-        RButton(row, text="Проверить сейчас",
-                   command=self._test_auto).pack(side="left")
-        RButton(row, text="Поменять нал/банк", style="Ghost.TButton",
-                   command=self._swap_money).pack(side="left", padx=(8, 0))
-        RButton(row, text="Показать зоны на экране", style="Ghost.TButton",
-                   command=lambda: self.app.show_zone_preview(6)).pack(
-            side="left", padx=(8, 0))
-        RButton(row, text="Запустить мастер калибровки", style="Ghost.TButton",
-                   command=self.app.open_calibration_wizard).pack(
-            side="left", padx=(8, 0))
-
-        self.advanced_btn = RButton(ai, text="Показать ручную настройку",
-                                       style="Ghost.TButton",
-                                       command=self._toggle_advanced)
-        self.advanced_btn.pack(anchor="w", pady=(10, 0))
-        adv = self.advanced = tk.Frame(ai, bg=C_CARD)
-        SLabel(adv, text="Нужно только если авто-режим ошибается. Обведи "
-                           "мышкой цифры баланса или область сообщений — "
-                           "программа будет читать только их.",
-                 bg=C_CARD, fg=C_DIM, font=(F, 10), wraplength=680,
-                 justify="left").pack(anchor="w", pady=(6, 6))
-        self.ocr_labels = {}
-        for acc, title in (("cash", "Наличные"), ("bank", "Банк"),
-                           ("chat", "Сообщения")):
-            line = tk.Frame(adv, bg=C_CARD)
-            line.pack(fill="x", pady=2)
-            SLabel(line, text=title, bg=C_CARD, fg=C_MUTED, font=(F, 11),
-                      width=10).pack(side="left")
-            label = SLabel(line, text=self._region_text(acc), bg=C_CARD,
-                             fg=C_DIM, font=(F, 11), anchor="w")
-            label.pack(side="left", padx=(4, 10))
-            self.ocr_labels[acc] = label
-            RButton(line, text="Выбрать область", style="Ghost.TButton",
-                       command=lambda a=acc: self._pick_region(a)).pack(side="left")
-            RButton(line, text="Проверить", style="Ghost.TButton",
-                       command=lambda a=acc: self._test_region(a)).pack(
-                side="left", padx=(6, 0))
-        adv_row = tk.Frame(adv, bg=C_CARD)
-        adv_row.pack(anchor="w", pady=(6, 0))
-        RButton(adv_row, text="Вернуться к авто-режиму", style="Ghost.TButton",
-                   command=self._clear_regions).pack(side="left")
-        RButton(adv_row, text="Сбросить точку отсчёта", style="Ghost.TButton",
-                   command=self._reset_baseline).pack(side="left", padx=(6, 0))
-
-        self.ocr_info = SLabel(ai, text="", fg=C_MUTED, bg=C_CARD,
-                                 font=(F, 11), justify="left", anchor="w",
-                                 wraplength=700)
-        self.ocr_info.pack(anchor="w", pady=(8, 0), fill="x")
-
-        # умное распознавание покупок: лёгкий OCR только по выбранным зонам
-        lc0, li0 = card(box)
-        lc0.pack(fill="x", pady=(0, 14))
-        self._lot_zones_card = lc0
-        SLabel(li0, text="УМНОЕ РАСПОЗНАВАНИЕ ПОКУПОК", bg=C_CARD, fg=C_DIM,
-                 font=(F, 11, "bold")).pack(anchor="w")
-        SLabel(li0, text="Лёгкий OCR (нативный Windows OCR winocr, без "
-                          "видеокарты) читает только выбранные зоны. Клик по "
-                          "кнопке «Купить» на маркетплейсе распознаёт лот и "
-                          "записывает покупку в историю после списания денег.",
-                 bg=C_CARD, fg=C_MUTED, font=(F, 11), justify="left",
-                 wraplength=700).pack(anchor="w", pady=(2, 10))
-        self.lot_catch_var = tk.BooleanVar(
-            value=k.get_setting("lot_catch_on", "0") == "1")
-        check_button(li0, "Фиксация сделки по клику на «Купить»",
-                     self.lot_catch_var,
-                     self._on_lot_catch_toggle).pack(anchor="w")
-        self.lot_labels = {}
-        for key, title in (("lot_zone", "Кнопки «Оплатить наличными / картой»"),
-                           ("lot_card", "Окно «Покупка товара»"),
-                           ("lot_balance", "Баланс в правом верхнем углу"),
-                           ("import_region", "История покупок")):
-            line = tk.Frame(li0, bg=C_CARD)
-            line.pack(fill="x", pady=2)
-            SLabel(line, text=title, bg=C_CARD, fg=C_MUTED, font=(F, 11),
-                   width=30).pack(side="left")
-            label = SLabel(line, text=self._lot_region_text(key), bg=C_CARD,
-                           fg=C_DIM, font=(F, 11), anchor="w")
-            label.pack(side="left", padx=(4, 10))
-            self.lot_labels[key] = label
-            RButton(line, text="Выбрать область", style="Ghost.TButton",
-                       command=lambda kk=key: self._pick_lot_region(kk)).pack(
-                side="left")
-        lrow = tk.Frame(li0, bg=C_CARD)
-        lrow.pack(anchor="w", pady=(10, 0))
-        RButton(lrow, text="Импорт покупок с планшета",
-                   command=self.app.import_countdown).pack(side="left")
-        RButton(lrow, text="Авто-импорт каждые 0.8 с (F8)",
-                   style="Ghost.TButton",
-                   command=self.app.toggle_live_import).pack(side="left",
-                                                             padx=(8, 0))
-        lrow2 = tk.Frame(li0, bg=C_CARD)
-        lrow2.pack(anchor="w", pady=(8, 0))
-        RButton(lrow2, text="Тест распознавания (без записи в БД)",
-                   style="Ghost.TButton",
-                   command=self._test_purchase_parse).pack(side="left")
-        RButton(lrow2, text="Автонастройка зон по экрану (2 сек)",
-                   style="Ghost.TButton",
-                   command=self._auto_zones_countdown).pack(
-            side="left", padx=(8, 0))
-        RButton(lrow2, text="Показать зоны на экране",
-                   style="Ghost.TButton",
-                   command=lambda: self.app.show_zone_preview(6)).pack(
-            side="left", padx=(8, 0))
-        lrow3 = tk.Frame(li0, bg=C_CARD)
-        lrow3.pack(anchor="w", pady=(8, 0))
-        RButton(lrow3, text="Сбросить зоны на стандартные (1920x1080)",
-                   style="Ghost.TButton",
-                   command=self._reset_lot_zones).pack(side="left")
-        SLabel(li0, text="Откройте в игре окно «Покупка товара» на "
-                          "маркетплейсе (или обычный экран с балансом) и "
-                          "нажмите кнопку — программа сама найдёт координаты",
-               bg=C_CARD, fg=C_MUTED, font=(F, 10), justify="left",
-               anchor="w", wraplength=700).pack(anchor="w", pady=(6, 0))
-        self.lot_info = SLabel(li0, text="", bg=C_CARD, fg=C_MUTED,
-                                font=(F, 10), justify="left", anchor="w",
-                                wraplength=700)
-        self.lot_info.pack(anchor="w", pady=(6, 0), fill="x")
-
         # лимит
         lc, li = card(box)
+        self._limit_card = lc
         lc.pack(fill="x", pady=(0, 14))
         SLabel(li, text="ЛИМИТ РАСХОДОВ НА ДЕНЬ", bg=C_CARD, fg=C_DIM,
                  font=(F, 11, "bold")).pack(anchor="w")
@@ -14691,6 +13523,7 @@ class MainWindow:
 
         # правила
         rc, ri = card(box)
+        self.rules_card = rc
         rc.pack(fill="x", pady=(0, 14))
         SLabel(ri, text="ПРАВИЛА КАТЕГОРИЙ", bg=C_CARD, fg=C_DIM,
                  font=(F, 11, "bold")).pack(anchor="w")
@@ -14713,6 +13546,7 @@ class MainWindow:
 
         # система
         sc, si = card(box)
+        self._system_card = sc
         sc.pack(fill="x")
         SLabel(si, text="СИСТЕМА", bg=C_CARD, fg=C_DIM,
                  font=(F, 11, "bold")).pack(anchor="w")
@@ -14732,11 +13566,12 @@ class MainWindow:
         self.hk_warn = SLabel(si, text="", bg=C_CARD, fg=C_AMBER, font=(F, 11),
                                 justify="left", anchor="w", wraplength=700)
         self.hk_warn.pack(anchor="w")
-        SLabel(si, text="Majestic Kassa v4.2 • Хранилище: локальная база данных",
+        SLabel(si, text=f"Majestic Helper v{VERSION} • Хранилище: локальная база данных",
                bg=C_CARD, fg=C_DIM, font=(F, 10)).pack(anchor="w", pady=(10, 0))
 
         # сброс данных
         dc, di = card(box)
+        self.reset_card = dc
         dc.pack(fill="x", pady=(0, 14))
         SLabel(di, text="СБРОС ДАННЫХ", bg=C_CARD, fg=C_DIM,
                  font=(F, 11, "bold")).pack(anchor="w")
@@ -14808,32 +13643,31 @@ class MainWindow:
         c1, b1 = card(box, 20)
         c1.grid(row=1, column=0, sticky="nsew", padx=(0, 7), pady=(0, 14))
         heading(b1, "БЫСТРЫЙ СТАРТ ЗА 3 ШАГА")
-        bullet(b1, "Запусти GTA V и зайди на сервер Majestic RP — программа "
-                   "сама увидит игру.", marker="1")
-        bullet(b1, "Играй как обычно: наличные и банк считываются с экрана, "
-                   "а изменения превращаются в доходы и расходы. Причина "
-                   "подписывается по сообщениям игры.", marker="2")
-        bullet(b1, "Если баланс не считается — открой «Настройки» → "
-                   "«Показать ручную настройку» и обведи цифры или сообщения "
-                   "игры. Обычно это не нужно.", marker="3")
-        bullet(b1, "Крестик прячет окно в трей — учёт и оверлей продолжают "
-                   "работать.", fg=C_DIM)
+        bullet(b1, "Записывай операции сам: сумма и что это было — на главной "
+                   "странице или по Ctrl+Alt+M прямо в игре.", marker="1")
+        bullet(b1, "История, лимиты и средний доход в час считаются по твоим "
+                   "записям и времени в игре.", marker="2")
+        bullet(b1, "Если запустишь GTA V — программа сама увидит игру и будет "
+                   "считать онлайн. Все суммы ты вносишь сам: программа не "
+                   "читает экран и память игры.", marker="3")
+        bullet(b1, "Крестик прячет окно в трей — оверлей и трекер онлайна "
+                   "продолжают работать.", fg=C_DIM)
 
-        # 2. Покупки на маркетплейсе
+        # 2. Учёт операций
         c2, b2 = card(box, 20)
         c2.grid(row=1, column=1, sticky="nsew", padx=(7, 0), pady=(0, 14))
-        heading(b2, "ПОКУПКИ НА МАРКЕТПЛЕЙСЕ")
-        bullet(b2, "Автоучёт покупок: включи в «Настройках» «Фиксация сделки "
-                   "по клику на «Купить»» и обведи кнопку «Купить» и карточку "
-                   "лота. После списания денег покупка сама появится в истории.")
-        bullet(b2, "Быстрый импорт всей истории: открой планшет → Маркетплейс → "
-                   "История покупок и нажми:")
-        badges(b2, ["F8", "Ctrl + Alt + I"])
-        bullet(b2, "Программа прочитает список и покажет покупки с ценой и "
-                   "средней по серверу — лишнее можно снять галочками.")
-        bullet(b2, "Повторный скан не создаёт дубли. Баланс не меняется — "
-                   "деньги уже списаны в игре. Категории (Предметы, Транспорт, "
-                   "Дома…) определяются автоматически.")
+        heading(b2, "ДОХОДЫ, РАСХОДЫ И БАНКОМАТ")
+        bullet(b2, "На главной укажи сумму, тип (доход или расход), счёт "
+                   "(наличные / банк), категорию и предмет — или нажми "
+                   "Ctrl + Alt + M прямо в игре.")
+        bullet(b2, "Перевод между своими счетами (банкомат) запиши через "
+                   "«Записать вручную»: он не меняет итог и статистику.")
+        bullet(b2, "В «Истории» можно искать, править и удалять записи, а также "
+                   "экспортировать их в CSV и Excel.")
+        bullet(b2, "Несколько профилей — отдельные балансы и история для "
+                   "каждого персонажа; переключение в шапке окна.")
+        bullet(b2, "Имущество (транспорт, недвижимость, бизнес) на вкладке "
+                   "«Имущество» прибавляется к общему капиталу на главной.")
 
         # 3. Анализ цен
         c3, b3 = card(box, 20)
@@ -14857,21 +13691,20 @@ class MainWindow:
         heading(b4, "БЕЗОПАСНОСТЬ И КЛАВИШИ")
         bullet(b4, "Это безопасно для аккаунта: программа не читает память "
                    "игры, не ставит драйверы и не вмешивается в GTA5.exe.")
-        bullet(b4, "Она только смотрит на картинку экрана (распознаёт цифры "
-                   "баланса) и запрашивает публичный API majestic-rp.ru. "
-                   "Личные данные никуда не отправляются.")
+        bullet(b4, "Программа не смотрит на экран и не читает уведомления: "
+                   "только твои ручные записи, системный список процессов "
+                   "Windows и публичный API majestic-rp.ru. Личные данные "
+                   "никуда не отправляются.")
         tk.Label(b4, text="ГОРЯЧИЕ КЛАВИШИ", bg=C_CARD, fg=C_DIM,
                  font=(F, 10, "bold")).pack(anchor="w", pady=(8, 2))
         key_row(b4, ["Ctrl + Alt + N"], "открыть окно программы")
-        key_row(b4, ["Ctrl + Alt + I"], "импорт покупок с планшета")
-        key_row(b4, ["F8"], "авто-импорт истории покупок каждые 0.8 с")
         key_row(b4, ["Ctrl + Alt + M"], "быстро записать операцию")
         key_row(b4, ["Ctrl + Alt + H"], "скрыть или показать оверлей в игре")
 
         footer = tk.Frame(box, bg=C_BG)
         footer.grid(row=3, column=0, columnspan=2, sticky="ew")
-        tk.Label(footer, text="Majestic Kassa v4.2 • Хранилище: локальная база "
-                              "данных",
+        tk.Label(footer, text=f"Majestic Helper v{VERSION} • Хранилище: локальная "
+                              "база данных",
                  bg=C_BG, fg=C_DIM, font=(F, 10), justify="left",
                  wraplength=360).pack(side="left")
         RButton(footer, text="Понятно, на главную", style="Accent.TButton",
@@ -14882,88 +13715,6 @@ class MainWindow:
         guide_btn.configure(width=250)
         guide_btn.pack(side="right", padx=(0, 8))
 
-    def _toggle_advanced(self):
-        if self.advanced.winfo_manager():
-            self.advanced.pack_forget()
-            self.advanced_btn.config(text="Показать ручную настройку")
-        else:
-            self.advanced.pack(fill="x", pady=(6, 0))
-            self.advanced_btn.config(text="Скрыть ручную настройку")
-
-    def _region_text(self, acc):
-        region = parse_region(self.app.kassa.get_setting(f"ocr_{acc}", ""))
-        return f"выбрана {region}" if region else "не выбрана (авто)"
-
-    def _lot_region_text(self, key):
-        region = parse_region(self.app.kassa.get_setting(key, ""))
-        if region:
-            return f"выбрана {region}"
-        if key == "lot_zone":
-            return "по умолчанию (низ окна, лево — наличные / право — банк)"
-        if key == "lot_card":
-            return "по умолчанию (центр 0.338..0.662 × 0.226..0.680)"
-        if key == "lot_balance":
-            return "по умолчанию (правый верхний угол)"
-        return "не выбрана"
-
-    def _test_purchase_parse(self):
-        self.lot_info.config(
-            text="Пауза 2 с — успей переключиться на окно «Покупка товара»…",
-            fg=C_MUTED)
-        self.app.toast("Тест распознавания начнётся через 2 секунды", C_MUTED)
-        self.app.root.after(2000, self.app.test_purchase_parse)
-
-    def _auto_zones_countdown(self):
-        if getattr(self.app, "zone_auto_busy", False):
-            self.lot_info.config(
-                text="Автонастройка зон уже идёт — подождите…", fg=C_MUTED)
-            return
-        self.app.zone_auto_busy = True
-        self.lot_info.config(
-            text="Пауза 2 с — откройте окно «Покупка товара» или экран "
-                 "с балансом…", fg=C_MUTED)
-        self.app.toast("Автонастройка зон начнётся через 2 секунды", C_MUTED)
-        self.app.root.after(2000, self.app.auto_calibrate_zones)
-
-    def _update_lot_labels(self):
-        for key, label in getattr(self, "lot_labels", {}).items():
-            try:
-                label.config(text=self._lot_region_text(key))
-            except tk.TclError:
-                pass
-
-    def _reset_lot_zones(self):
-        """Стандартные координаты планшета WIWANG для 1920x1080."""
-        self.app.kassa.set_setting("lot_card", "650,245,620,490")
-        self.app.kassa.set_setting("lot_zone", "680,645,560,60")
-        self.app._sync_click_watcher()
-        self._update_lot_labels()
-        self.lot_info.config(
-            text="Зоны сброшены на стандартные (1920x1080): окно "
-                 "650,245,620,490 · кнопки 680,645,560,60.", fg=C_GREEN)
-
-    def _pick_lot_region(self, key):
-        hints = {
-            "lot_zone": "Обведи нижнюю часть окна «Покупка товара» с кнопками "
-                        "«Оплатить наличными» и «Оплатить картой» · Esc — отмена",
-            "lot_card": "Обведи окно «Покупка товара» целиком (название, "
-                        "количество и стоимость) · Esc — отмена",
-            "lot_balance": "Обведи баланс в правом верхнем углу планшета · "
-                           "Esc — отмена",
-            "import_region": "Обведи список «История покупок» в планшете · "
-                             "Esc — отмена",
-        }
-
-        def done(region):
-            if not region:
-                return
-            self.app.kassa.set_setting(key, ",".join(map(str, region)))
-            if key == "import_region":
-                self.app._live_import_region = region
-            self._update_lot_labels()
-            self.app._sync_click_watcher()
-
-        RegionPicker(self.app, done, hints.get(key, "Обведи область · Esc — отмена"))
 
     def _on_start_window(self):
         value = self.start_window_var.get()
@@ -14985,6 +13736,14 @@ class MainWindow:
         self.app.toast("Автозагрузка включена" if on
                        else "Автозагрузка выключена", C_GREEN)
 
+    def _on_lite_toggle(self):
+        on = bool(self.lite_var.get())
+        self.app.kassa.set_setting("lite_mode", "1" if on else "0")
+        self._lite = on
+        self._apply_lite_mode()
+        self.app.toast("Упрощённый режим включён" if on
+                       else "Упрощённый режим выключен", C_GREEN)
+
     def _on_game_mode(self):
         with_game = self.game_mode_var.get() == "with_game"
         save_launch_setting(self.app.kassa, "launch_with_game",
@@ -14993,18 +13752,6 @@ class MainWindow:
         self.app.toast(
             "Трекинг включится автоматически при старте GTA5.exe" if with_game
             else "Трекинг работает сразу при запуске", C_GREEN)
-
-    def _on_lot_catch_toggle(self):
-        on = bool(self.lot_catch_var.get())
-        self.app.kassa.set_setting("lot_catch_on", "1" if on else "0")
-        self.app._sync_click_watcher()
-        if not on:
-            self.lot_info.config(text="Автоучёт покупок выключен.", fg=C_MUTED)
-            return
-        self.lot_info.config(
-            text="Фиксация сделки по клику включена: окно «Покупка товара» "
-                 "читается из центра экрана, левая половина кнопок — "
-                 "Наличные, правая — Банк.", fg=C_GREEN)
 
     def _on_overlay_toggle(self):
         on = self.overlay_var.get()
@@ -15056,84 +13803,6 @@ class MainWindow:
             overlay.set_position(name)
         if name == OVERLAY_CUSTOM_POS and overlay is not None:
             self._open_overlay_position()
-
-    def _on_ocr_toggle(self):
-        _load_pil()
-        _load_mss()
-        self.app.kassa.set_setting("ocr_on", "1" if self.ocr_var.get() else "0")
-        self.refresh()
-        if self.ocr_var.get():
-            if ImageGrab is None:
-                self.ocr_info.config(text="В этой сборке нет Pillow — автозачёт "
-                                          "недоступен.", fg=C_RED)
-            elif not any(parse_region(self.app.kassa.get_setting(f"ocr_{a}", ""))
-                         for a in ("cash", "bank")):
-                self._test_auto()
-
-    def _on_balance_poll_toggle(self):
-        on = bool(self.balance_poll_var.get())
-        self.app.kassa.set_setting("balance_poll_on", "1" if on else "0")
-        self.app._balance_poll_on = on
-        if on:
-            self.ocr_info.config(
-                text="Резервный поллинг включён: программа сравнивает картинку "
-                     "зоны баланса раз в ~1.8 с и читает цифры при изменении.",
-                fg=C_GREEN)
-        else:
-            self.ocr_info.config(
-                text="Резервный поллинг выключен: учёт работает только по "
-                     "цветной вспышке дельты.", fg=C_MUTED)
-
-    def _test_auto(self):
-        self.ocr_info.config(text="Смотрю левый нижний угол экрана…", fg=C_MUTED)
-        self.app.test_auto()
-
-    def _swap_money(self):
-        swap = self.app.kassa.get_setting("ocr_swap", "0") == "1"
-        self.app.kassa.set_setting("ocr_swap", "0" if swap else "1")
-        self._drop_baseline()
-        self.ocr_info.config(text="Поменял местами. Нажми «Проверить сейчас».",
-                             fg=C_MUTED)
-        self.app.toast("Наличные и банк поменяны местами", C_GREEN)
-
-    def _clear_regions(self):
-        for acc in ("cash", "bank", "chat"):
-            self.app.kassa.set_setting(f"ocr_{acc}", "")
-            self.app.kassa.set_setting(f"ocr_{acc}_auto", "")
-            if acc in self.ocr_labels:
-                self.ocr_labels[acc].config(text=self._region_text(acc))
-        self.app.ocr_warn.clear()
-        self._drop_baseline()
-        self.ocr_info.config(text="Снова ищу числа сама.", fg=C_MUTED)
-
-    def _drop_baseline(self):
-        for acc in ("cash", "bank"):
-            self.app.kassa.set_setting(f"ocr_ready_{acc}", "0")
-        self.app.reset_ocr_state()
-
-    def _pick_region(self, acc):
-        def done(region):
-            if not region:
-                return
-            self.app.kassa.set_setting(f"ocr_{acc}", ",".join(map(str, region)))
-            self.app.kassa.set_setting(f"ocr_{acc}_auto", "0")
-            self.app.ocr_warn.pop(acc, None)
-            self.ocr_labels[acc].config(text=f"выбрана {region}")
-            self.app.reset_ocr_state()
-            self.ocr_info.config(text="Область сохранена. Нажми «Проверить».",
-                                 fg=C_MUTED)
-
-        RegionPicker(self.app, done)
-
-    def _test_region(self, acc):
-        self.ocr_info.config(text="Читаю область…", fg=C_MUTED)
-        self.app.test_region(acc)
-
-    def _reset_baseline(self):
-        self._drop_baseline()
-        self.ocr_info.config(text="Точка отсчёта сброшена: следующий баланс с "
-                                  "экрана станет стартовым, операция не запишется.",
-                             fg=C_MUTED)
 
     def _save_limit(self):
         raw = "".join(c for c in self.limit_var.get() if c.isdigit())
@@ -15227,6 +13896,7 @@ class MainWindow:
                 self.market_tree.delete(*self.market_tree.get_children())
             except Exception:
                 pass
+            self._market_hover_iid = None
             self.market_table_note.config(text="")
             self._market_progress_reset()
             self.market_refresh_btn.config(state="normal")
@@ -15241,9 +13911,6 @@ class MainWindow:
         self.market_preview = None
         self.market_detail_photo = None
         self.limit_var.set("0")
-        app.reset_ocr_state()
-        app.ocr_warn.clear()
-        app.chat_seen.clear()
         app.overlay.apply_settings()
         app.overlay.refresh()
         self.sync_settings()
@@ -15316,7 +13983,7 @@ class MainWindow:
         if "settings" not in getattr(self, "_built_tabs", set()):
             return
         k = self.app.kassa
-        self.overlay_var.set(k.get_setting("overlay_on", "1") == "1")
+        self.overlay_var.set(k.get_setting("overlay_on", "0") == "1")
         if hasattr(self, "overlay_only_game_var"):
             self.overlay_only_game_var.set(
                 k.get_setting("overlay_only_game", "1") == "1")
@@ -15328,19 +13995,9 @@ class MainWindow:
         position = normalize_overlay_position(
             k.get_setting("overlay_pos", OVERLAY_DEFAULT_POS))
         self.pos_var.set(position)
-        self.ocr_var.set(k.get_setting("ocr_on", "1") == "1")
-        if hasattr(self, "balance_poll_var"):
-            self.balance_poll_var.set(balance_poll_enabled(k))
-        for acc in ("cash", "bank"):
-            self.ocr_labels[acc].config(text=self._region_text(acc))
-        if hasattr(self, "lot_catch_var"):
-            self.lot_catch_var.set(k.get_setting("lot_catch_on", "0") == "1")
-            self._update_lot_labels()
-            try:
-                self.app._sync_click_watcher()
-            except Exception:
-                pass
         self.limit_var.set(k.get_setting("limit_day", "0"))
+        if hasattr(self, "lite_var"):
+            self.lite_var.set(k.get_setting("lite_mode", "0") == "1")
         self.auto_var.set(autostart_enabled())
         if hasattr(self, "start_window_var"):
             start_window = launch_setting(k, "launch_window", "maximized")
@@ -15358,185 +14015,6 @@ class MainWindow:
         else:
             self.hk_warn.config(text="")
 
-    def show_ocr_test(self, acc, value, text):
-        if not hasattr(self, "ocr_info"):
-            return
-        if acc == "auto":
-            cash, bank = value
-            if cash is None and bank is None:
-                message = ("Не нашёл деньги. Открой игру так, чтобы цифры баланса "
-                           "были видны, и попробуй ещё раз.")
-                self.ocr_info.config(text=message, fg=C_RED)
-                self.auto_note.config(text=message, fg=C_RED)
-                return
-            parts = []
-            if cash is not None:
-                parts.append(f"наличные {fmt(cash)}")
-            if bank is not None:
-                parts.append(f"банк {fmt(bank)}")
-            message = ("Нашёл: " + ", ".join(parts) + ". Баланс обновлён — "
-                       "доход и расход не записывались. Если нал и банк "
-                       "перепутаны — нажми «Поменять нал/банк местами».")
-            self.ocr_info.config(text=message, fg=C_GREEN)
-            self.auto_note.config(text=message, fg=C_GREEN)
-            return
-        name = "Наличные" if acc == "cash" else "Банк"
-        if value is None:
-            self.ocr_info.config(
-                text=f"{name}: распознать число не удалось. "
-                     f"Распознанный текст: «{text or '—'}». Попробуй обвести "
-                     "точнее.", fg=C_RED)
-        else:
-            self.ocr_info.config(
-                text=f"{name}: «{text}» → {fmt(value)}. Если верно — всё работает.",
-                fg=C_GREEN)
-
-    def show_chat_test(self, events):
-        if not hasattr(self, "ocr_info"):
-            return
-        if not events:
-            message = ("Сообщений о деньгах не видно. Если в игре они в другом "
-                       "месте — обведи область в настройках.")
-            self.ocr_info.config(text=message, fg=C_RED)
-            self.auto_note.config(text=message, fg=C_RED)
-            return
-        sample = "; ".join(e["item"][:46] for e in events[:3])
-        message = f"Понял {len(events)} сообщ.: {sample}"
-        self.ocr_info.config(text=message, fg=C_GREEN)
-        self.auto_note.config(text=message, fg=C_GREEN)
-
-    def show_purchase_test(self, data, error=""):
-        """Окно результата теста парсера «Покупка товара» (ничего не пишет в БД)."""
-        root = self.app.root
-        win, body = make_modal_window(
-            root, "Тест распознавания — Покупка товара",
-            lambda: close_modal(win, root), topmost=True)
-        win.resizable(False, False)
-        outer, frm = card(body, 20)
-        outer.pack(fill="both", expand=True)
-        SLabel(frm, text="ТЕСТ РАСПОЗНАВАНИЯ (БЕЗ ЗАПИСИ В ИСТОРИЮ)",
-               bg=C_CARD, fg=C_DIM, font=(F, 11, "bold")).pack(anchor="w")
-        if error or not data:
-            SLabel(frm, text=error or "Не удалось прочитать область.",
-                   bg=C_CARD, fg=C_RED, font=(F, 12), wraplength=620,
-                   justify="left").pack(anchor="w", pady=(8, 0))
-        else:
-            if not data.get("name"):
-                SLabel(frm, text="Окно «Покупка товара» не распознано — "
-                                 "ниже сырой текст OCR.",
-                       bg=C_CARD, fg=C_AMBER, font=(F, 11), wraplength=680,
-                       justify="left").pack(anchor="w", pady=(6, 0))
-            grid = tk.Frame(frm, bg=C_CARD)
-            grid.pack(fill="x", pady=(10, 0))
-            qty = data.get("quantity")
-            total = data.get("total_price")
-            unit = data.get("unit_price")
-            rows = (
-                ("Название товара", data.get("name") or "—"),
-                ("Купленное количество",
-                 f"{qty} шт." if qty is not None else "—"),
-                ("Итоговая стоимость",
-                 f"{fmt(total)} $" if total is not None else "—"),
-                ("Цена за 1 шт.",
-                 f"{fmt(unit)} $" if unit is not None else "—"),
-                ("Способ оплаты", data.get("payment") or "—"),
-                ("Категория", data.get("category") or "—"),
-                ("Продавец", data.get("seller") or "—"),
-            )
-            for row_idx, (label, value) in enumerate(rows):
-                tk.Label(grid, text=label, bg=C_CARD, fg=C_MUTED,
-                         font=(F, 11), anchor="w", width=24).grid(
-                    row=row_idx, column=0, sticky="w", pady=2)
-                tk.Label(grid, text=value, bg=C_CARD, fg=C_TEXT,
-                         font=(F, 11, "bold"), anchor="w", justify="left",
-                         wraplength=440).grid(row=row_idx, column=1,
-                                              sticky="w", pady=2)
-            SLabel(frm, text="СЫРОЙ ТЕКСТ OCR", bg=C_CARD, fg=C_DIM,
-                   font=(F, 11, "bold")).pack(anchor="w", pady=(14, 4))
-            raw = tk.Text(frm, height=10, width=80, bg=C_CARD2, fg=C_TEXT,
-                          insertbackground=C_TEXT, relief="flat", bd=0,
-                          wrap="word", font=(F, 10))
-            raw.insert("1.0", data.get("raw") or "—")
-            raw.configure(state="disabled")
-            raw.pack(fill="both", expand=True)
-        btn_row = tk.Frame(frm, bg=C_CARD)
-        btn_row.pack(fill="x", pady=(14, 0))
-        RButton(btn_row, text="Закрыть", style="Accent.TButton",
-                command=lambda: close_modal(win, root)).pack(side="right")
-        OpForm._center(win)
-        apply_dark_window_style(win, appwindow=False)
-        win.grab_set()
-        win.focus_force()
-
-    def show_auto_zones_report(self, result, error=""):
-        """Окно отчёта автонастройки зон захвата."""
-        root = self.app.root
-        win, body = make_modal_window(
-            root, "Автонастройка зон — отчёт",
-            lambda: close_modal(win, root), topmost=True)
-        win.resizable(False, False)
-        outer, frm = card(body, 20)
-        outer.pack(fill="both", expand=True)
-        SLabel(frm, text="АВТОНАСТРОЙКА ЗОН ЗАХВАТА", bg=C_CARD, fg=C_DIM,
-               font=(F, 11, "bold")).pack(anchor="w")
-        if error or not result:
-            self.lot_info.config(
-                text=error or "Не удалось выполнить автонастройку зон.",
-                fg=C_RED)
-            SLabel(frm, text=error or "Не удалось выполнить автонастройку зон.",
-                   bg=C_CARD, fg=C_RED, font=(F, 12), wraplength=620,
-                   justify="left").pack(anchor="w", pady=(8, 0))
-        else:
-            rows = (
-                ("lot_card", "Окно «Покупка товара»",
-                 "не найдено слово «Покупка товара»"
-                 if not result.get("found_title")
-                 else "не найдены кнопки оплаты"),
-                ("lot_zone", "Кнопки оплаты",
-                 "не найдены «Оплатить наличными / картой»"),
-                ("lot_balance", "Зона баланса",
-                 "не найдены суммы со знаком $ в правом верхнем углу"),
-            )
-            updated = []
-            for key, title, missing in rows:
-                region = result.get(key)
-                line = tk.Frame(frm, bg=C_CARD)
-                line.pack(fill="x", pady=3)
-                tk.Label(line, text=title, bg=C_CARD, fg=C_TEXT,
-                         font=(F, 11, "bold"), anchor="w", width=24).pack(
-                    side="left")
-                if region:
-                    updated.append(title)
-                    text = (f"обновлена автоматически: x={region[0]}, "
-                            f"y={region[1]}, {region[2]}×{region[3]}")
-                    fg = C_GREEN
-                else:
-                    text = f"оставлена по умолчанию — {missing}"
-                    fg = C_MUTED
-                tk.Label(line, text=text, bg=C_CARD, fg=fg, font=(F, 11),
-                         anchor="w", justify="left", wraplength=430).pack(
-                    side="left", padx=(8, 0))
-            if updated:
-                self.lot_info.config(
-                    text="Автонастройка завершена, обновлены: "
-                         + ", ".join(updated), fg=C_GREEN)
-            else:
-                self.lot_info.config(
-                    text="Автонастройка завершена: зоны не найдены, "
-                         "оставлены по умолчанию.", fg=C_AMBER)
-            SLabel(frm, text="Зоны сохранены в настройках. Ручное выделение "
-                             "рамкой по-прежнему доступно для подстройки.",
-                   bg=C_CARD, fg=C_MUTED, font=(F, 11), justify="left",
-                   wraplength=620).pack(anchor="w", pady=(12, 0))
-        btn_row = tk.Frame(frm, bg=C_CARD)
-        btn_row.pack(fill="x", pady=(14, 0))
-        RButton(btn_row, text="Закрыть", style="Accent.TButton",
-                command=lambda: close_modal(win, root)).pack(side="right")
-        OpForm._center(win)
-        apply_dark_window_style(win, appwindow=False)
-        win.grab_set()
-        win.focus_force()
-
     def refresh(self):
         self._refresh_common()
         self._logs_dirty = True
@@ -15548,29 +14026,37 @@ class MainWindow:
     def _refresh_common(self):
         k = self.app.kassa
         cash, bank = k.balance("cash"), k.balance("bank")
+        assets = k.assets_total()
         inc, exp, _ = k.today_stats()
-        total = cash + bank
-        self.hero.update_data(
-            cash, bank,
-            "Пока пусто. Открой игру — баланс появится сам. Или нажми "
-            "«Поправить вручную»." if total == 0 else
-            "Это наличные и банк вместе.")
+        total = cash + bank + assets
+        if hasattr(self, "kpi_cash"):
+            self.kpi_cash.config(text=f"{fmt(cash)} $")
+            self.kpi_cash_sub.config(text="Наличные на руках")
+            self.kpi_bank.config(text=f"{fmt(bank)} $")
+            self.kpi_bank_sub.config(text="Деньги на банковском счёте")
+            self.kpi_total.config(text=f"{fmt(total)} $")
+            self.kpi_total_sub.config(
+                text=(f"Наличные + банк + активы {fmt(assets)} $" if assets
+                      else "Наличные + банк"))
+            net = inc - exp
+            self.kpi_today.config(text=f"{fmt_signed(net)} $",
+                                  fg=C_GREEN if net >= 0 else C_RED)
+            self.kpi_today_sub.config(
+                text=f"Пришло +{fmt(inc)} · ушло −{fmt(exp)}")
         try:
             has_ops = k.db.execute("SELECT 1 FROM ops LIMIT 1").fetchone() is not None
         except Exception:
             has_ops = True
-        if has_ops or total != 0:
-            self.guide_card.grid_remove()
-        else:
-            self.guide_card.grid()
-        self.today_inc.config(text=f"+{fmt(inc)}")
-        self.today_exp.config(text=f"−{fmt(exp)}" if exp else "0")
-        self.today_net.config(text=f"итог дня {fmt_signed(inc - exp)}")
-        self._update_auto_status()
-        if hasattr(self, "settings_status"):
-            self.settings_status.config(text=self._auto_state()[2])
-        self.game_pill.set_state(self.app.in_game)
+        if hasattr(self, "guide_card"):
+            if getattr(self, "_lite", False) or has_ops or total != 0:
+                self.guide_card.grid_remove()
+            else:
+                self.guide_card.grid()
+        self._update_side_card()
+        if hasattr(self, "game_pill"):
+            self.game_pill.set_state(self.app.in_game)
         self._update_goal()
+        self._update_online_summary()
         self._update_last_op()
 
     def _refresh_current_page(self):
@@ -15587,6 +14073,8 @@ class MainWindow:
             self._stats_dirty = False
         elif page == "online" and getattr(self, "_online_dirty", True):
             self._refresh_online()
+        elif page == "assets":
+            self._refresh_assets()
         elif page == "market" and not getattr(self, "_market_view_ready", False):
             self._market_load()
 
@@ -15718,7 +14206,7 @@ class Splash:
         if logo is not None:
             lw, lh = logo.size
             card.paste(logo, ((W - lw) // 2, logo_y * s - lh // 2), logo)
-        # Заголовок «Majestic Kassa» + бейдж «v4.2» в акценте темы
+        # Заголовок «Majestic Helper» + бейдж «v{VERSION}» в акценте темы
         tf = self._font(_text_px(16) * s, True)
         bf = self._font(_text_px(9) * s, True)
         cy = int(164 * s)
@@ -15749,8 +14237,7 @@ class Splash:
         ImageDraw.Draw(mask).rounded_rectangle(
             (0, 0, W - 1, H - 1), radius=12 * s, fill=255)
         card_small = card.resize((w, h), _lanczos())
-        mask = mask.resize((w, h), _lanczos()).point(
-            lambda p: 255 if p >= 128 else 0)
+        mask = mask.resize((w, h), _lanczos()).point(_ALPHA_MASK_TABLE)
         out = Image.new("RGB", (w, h), _rgb(KEEP_OUT))
         out.paste(card_small.convert("RGB"), (0, 0), mask)
         photo = ImageTk.PhotoImage(out)
@@ -15863,7 +14350,7 @@ class Splash:
             self._set_phrase(
                 self.PHRASES[int(elapsed / 0.75) % len(self.PHRASES)])
             self.root.update()
-            time.sleep(0.02)
+            time.sleep(0.03)
         self.win.attributes("-alpha", 1.0)
         self._draw_bar(1.0, 0.0)
         self._set_phrase(self.DONE_TEXT, C_GREEN)
@@ -15904,67 +14391,10 @@ class App:
         self.op_form = None
         self.hk_q = queue.SimpleQueue()
         self.hk_failed = []
-        self.ocr_q = queue.SimpleQueue()
-        self.test_q = queue.SimpleQueue()
-        self.lot_click_q = queue.SimpleQueue()
-        self.lot_result_q = queue.SimpleQueue()
-        self.lot_confirm_q = queue.SimpleQueue()
-        self.live_import_q = queue.SimpleQueue()
-        self.ocr_busy = False
-        self.import_busy = False
-        self.lot_busy = False
-        self.pending_lot = None
-        self.lot_last = None
-        self.lot_click_thread = None
-        self.lot_click_stop = None
-        self._lot_zone = None
-        self._lot_card = None
-        self._lot_before = {"cash": 0, "bank": 0}
-        self.lot_token = 0
-        self.purchase_test_busy = False
-        self.zone_auto_busy = False
-        self._live_import_region = None
-        self.ocr_job = None
-        self.ocr_hash = {}
-        self.ocr_hash_regions = (None, None)
-        self.ocr_fail = {"cash": 0, "bank": 0}
-        self.ocr_warn = {}
-        self.ocr_gen = 0
-        self.last_ocr_at = None
-        self.last_balance_account = None
-        self.live_import_on = False
-        self.live_import_stop = None
-        self.live_import_seen = 0
         self.tray_q = queue.SimpleQueue()
         self.tray = None
-        self.chat_hash = None
-        self.chat_seen = {}
-        self.chat_first = True
-        self.chat_last_scan = 0.0
-        self.last_auto_scan = 0.0
-        self._bal_candidate = {"cash": None, "bank": None}
-        self._bal_count = {"cash": 0, "bank": 0}
-        self._bal_unconfirmed = {"cash": False, "bank": False}
-        self._bal_confirmed = set()
-        self._balance_ignore_until = 0.0
-        self._game_fg_prev = False
-        self.purchase_modal_open = False
-        self._modal_checked_at = 0.0
-        self._tracking_on = kassa.get_setting("ocr_on", "1") == "1"
-        self._event_swap = kassa.get_setting("ocr_swap", "0") == "1"
-        self._balance_poll_on = balance_poll_enabled(kassa)
-        self._balance_poll_ms = balance_poll_interval(kassa)
-        self._event_regions = {"cash": None, "bank": None}
-        self._event_avoid = None
-        self._event_stop = threading.Event()
-        self._event_thread = None
-        self._pending_balance_change = None
-        self._balance_probe_running = False
         self._load_online_activity()
         self.in_game = game_running()
-        if self.in_game:
-            self._arm_balance_ignore()
-        self._migrate_stale_lot_zone()
         self.game_only = launch_setting(kassa, "launch_with_game", "0") == "1"
         self.tick_job = None
         self.watch_job = None
@@ -15977,8 +14407,6 @@ class App:
         self.main = MainWindow(self)
         self.overlay = Overlay(self)
         self._overlay_pos_dialog = None
-        self.cal_wizard = None
-        self._zone_preview = None
         self.overlay.in_game = self.in_game
         self.overlay.refresh()
         self.main.refresh()
@@ -15988,13 +14416,11 @@ class App:
         self.root.protocol("WM_DELETE_WINDOW", self.hide_to_tray)
         self._hooks_ready = False
         self._splash_open = True
-        self._start_event_tracker()
         self.root.after(100, self.poll_hotkeys)
         if self.game_only and not self.in_game:
             self._enter_game_wait()
         else:
             self._start_runtime_loops()
-        self._refresh_live_import_ui()
         # Хуки и тяжёлые стартовые операции — только после закрытия заставки
         # и запуска mainloop, чтобы не роняли FPS и не блокировали курсор.
         self.root.after(1000, self._start_hooks)
@@ -16008,7 +14434,6 @@ class App:
             return
         self._hooks_ready = True
         start_hotkeys(self.hk_q, self.hk_failed)
-        self._sync_click_watcher()
 
     def _startup_background(self):
         """Ремонт каталога и разметка одежды — в фоновом потоке."""
@@ -16020,25 +14445,15 @@ class App:
 
         threading.Thread(target=run, daemon=True, name="startup-bg").start()
 
-    def _start_event_tracker(self):
-        if self._event_thread is not None and self._event_thread.is_alive():
-            return
-        self._event_stop = threading.Event()
-        self._event_thread = threading.Thread(
-            target=self._event_tracker_loop, daemon=True, name="balance-event")
-        self._event_thread.start()
-
     def _start_runtime_loops(self):
         if self.tick_job is None:
             self.tick_job = self.root.after(1000, self.tick)
         if self.watch_job is None:
             self.watch_job = self.root.after(4000, self.watch_game)
-        if self.ocr_job is None:
-            self.ocr_job = self.root.after(2500, self.ocr_tick)
 
     def _enter_game_wait(self):
         """Лёгкое ожидание GTA5.exe: только проверка процесса раз в 5 секунд."""
-        for attr in ("tick_job", "watch_job", "ocr_job"):
+        for attr in ("tick_job", "watch_job"):
             job = getattr(self, attr, None)
             if job is not None:
                 try:
@@ -16122,419 +14537,16 @@ class App:
         if getattr(self, "_toast", None) is widget:
             self._toast = None
 
-    # --- умное распознавание покупок ---
-    def _lot_zone_region(self):
-        return self._lot_zone or default_purchase_buttons_region()
-
-    def _migrate_stale_lot_zone(self):
-        """Старые координаты кнопок (821, 620, 128, 700) заменяем точными."""
-        try:
-            if parse_region(self.kassa.get_setting("lot_zone", "")) == (
-                    821, 620, 128, 700):
-                self.kassa.set_setting("lot_zone", "")
-        except Exception:
-            pass
-
-    def _reset_balance_tracking(self):
-        self._bal_candidate = {"cash": None, "bank": None}
-        self._bal_count = {"cash": 0, "bank": 0}
-        self._bal_unconfirmed = {"cash": False, "bank": False}
-        self._bal_confirmed.clear()
-
-    def _arm_balance_ignore(self, seconds=5.0):
-        """5 с после входа в игру / возврата из Alt+Tab не пишем скачки баланса."""
-        self._balance_ignore_until = max(
-            getattr(self, "_balance_ignore_until", 0.0),
-            time.time() + float(seconds))
-        self._reset_balance_tracking()
-
-    def _lot_card_region(self):
-        return self._lot_card or default_purchase_card_region()
-
-    def _stop_lot_click_watcher(self):
-        stop = getattr(self, "lot_click_stop", None)
-        if stop is not None:
-            try:
-                stop.set()
-            except Exception:
-                pass
-        self.lot_click_stop = None
-        self.lot_click_thread = None
-
-    def _sync_click_watcher(self):
-        """Опрос левой кнопки мыши через GetAsyncKeyState без хука WH_MOUSE_LL:
-        курсор в Windows не тормозит, в покое почти 0% CPU."""
-        if not getattr(self, "_hooks_ready", False):
-            return
-        enabled = self.kassa.get_setting("lot_catch_on", "0") == "1"
-        self._migrate_stale_lot_zone()
-        self._lot_zone = (parse_region(self.kassa.get_setting("lot_zone", ""))
-                          or default_purchase_buttons_region())
-        self._lot_card = (parse_region(self.kassa.get_setting("lot_card", ""))
-                          or default_purchase_card_region())
-        if self.kassa.get_setting("import_region", "") != "":
-            self._live_import_region = parse_region(
-                self.kassa.get_setting("import_region", ""))
-        if not enabled:
-            self._stop_lot_click_watcher()
-            return
-        thread = getattr(self, "lot_click_thread", None)
-        if thread is not None and thread.is_alive():
-            return
-        stop = threading.Event()
-        self.lot_click_stop = stop
-
-        def watch():
-            user32 = ctypes.windll.user32
-            user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
-            user32.GetCursorPos.restype = wintypes.BOOL
-            pt = wintypes.POINT()
-            try:
-                was_down = bool(user32.GetAsyncKeyState(0x01) & 0x8000)
-            except Exception:
-                was_down = False
-            while not stop.is_set():
-                try:
-                    state = user32.GetAsyncKeyState(0x01)
-                    down = bool(state & 0x8000)
-                    # 0 -> 1 (или короткий клик по младшему биту) = фронт нажатия.
-                    edge = not was_down and (down or bool(state & 0x0001))
-                    if edge:
-                        was_down = True
-                        zone = self._lot_zone
-                        if (zone and game_foreground()
-                                and user32.GetCursorPos(ctypes.byref(pt))):
-                            x, y = int(pt.x), int(pt.y)
-                            zx, zy, zw, zh = zone
-                            if zx <= x <= zx + zw and zy <= y <= zy + zh:
-                                # Снимок окна СРАЗУ на нажатии, пока оно не закрылось.
-                                pre_image = None
-                                try:
-                                    card = (self._lot_card
-                                            or default_purchase_card_region())
-                                    pre_image = capture_region(card)
-                                except Exception:
-                                    pre_image = None
-                                self.lot_click_q.put((x, y, time.time(),
-                                                      pre_image))
-                    elif not down:
-                        was_down = False
-                except Exception:
-                    pass
-                stop.wait(0.01)
-
-        thread = threading.Thread(target=watch, daemon=True,
-                                  name="lot-click-watch")
-        self.lot_click_thread = thread
-        thread.start()
-
-    def _menu_fallback_category(self):
-        """Категория по подсвеченному разделу левого меню планшета."""
-        _load_pil()
-        try:
-            region = relative_region(MENU_STRIP_REL)
-            image = capture_region(region)
-            if image is None:
-                return ""
-            path = Path(tempfile.gettempdir()) / "majestic_kassa_menu.png"
-            scale = max(1, min(3, 1400 // max(1, image.width)))
-            scaled = image
-            if scale > 1:
-                scaled = image.resize((image.width * scale,
-                                       image.height * scale), Image.LANCZOS)
-            scaled.save(path)
-            lines = ocr_lines(path)
-            for line in lines:
-                if not isinstance(line, dict):
-                    continue
-                for key in ("x", "y", "w", "h"):
-                    if key in line:
-                        try:
-                            line[key] = int(float(line[key]) / scale)
-                        except (TypeError, ValueError):
-                            line[key] = 0
-            return parse_menu_category(lines, image) or ""
-        except Exception:
-            return ""
-
-    def _lot_worker(self, clicked_at, region, server_id, base_id, account="bank",
-                    pre_image=None):
-        try:
-            path = Path(tempfile.gettempdir()) / "majestic_kassa_lot.png"
-
-            def recognize(image, modal_only=False):
-                if max(image.size) <= 1100:
-                    image = image.resize((image.width * 2, image.height * 2),
-                                         Image.LANCZOS)
-                image.save(path)
-                rows = ocr_lines(path)
-                if modal_only:
-                    return parse_purchase_modal(rows)
-                return parse_purchase_modal(rows) or parse_lot_card(rows)
-
-            parsed = None
-            if pre_image is not None:
-                try:
-                    parsed = recognize(pre_image, modal_only=True)
-                except Exception:
-                    parsed = None
-            if not parsed:
-                # кадр сразу после клика, пока окно ещё на экране
-                image = capture_region(region)
-                if image is not None:
-                    try:
-                        parsed = recognize(image, modal_only=True)
-                    except Exception:
-                        parsed = None
-            if not parsed:
-                # окно могло появиться уже после клика
-                time.sleep(0.35)
-                image = capture_region(region)
-                if image is None:
-                    self.lot_result_q.put(("err", "не удалось снять окно "
-                                                  "«Покупка товара»", base_id))
-                    return
-                parsed = recognize(image)
-            if not parsed:
-                self.lot_result_q.put(("err", "не удалось разобрать окно "
-                                              "«Покупка товара»", base_id))
-                return
-            res = self.kassa.resolve_purchase_bg(parsed["name"], server_id)
-            qty = int(parsed["quantity"])
-            total = int(parsed["total_price"])
-            unit = int(parsed["unit_price"])
-            matched = res.get("score", 0) > 0
-            if matched:
-                name = res["name"]
-                category = res["category"]
-                avg = int(res.get("avg") or 0)
-            else:
-                name = parsed["name"]
-                category = self._menu_fallback_category() or "Маркетплейс"
-                avg = 0
-            item = f"{name} ×{qty}" if qty > 1 else name
-            verdict, good = market_verdict(unit, avg)
-            account = account if account in ("cash", "bank") else "bank"
-            lot = {
-                "item": item, "name": name, "quantity": qty,
-                "total_price": total, "unit_price": unit, "category": category,
-                "avg": avg, "verdict": verdict, "good": good,
-                "ts": datetime.fromtimestamp(clicked_at).strftime(TS),
-                "server_id": server_id,
-                "account": account,
-                "payment": "Наличные" if account == "cash" else "Банк",
-                "seller": parsed.get("seller", ""),
-            }
-            self.lot_result_q.put(("ok", lot, base_id))
-        except Exception as exc:
-            self.lot_result_q.put(("err", str(exc) or "ошибка распознавания",
-                                   base_id))
-        finally:
-            self.lot_busy = False
-
-    def _lot_confirm_worker(self, account, before, total, token):
-        """Запасное подтверждение: баланс в правом верхнем углу планшета."""
-        region = (parse_region(self.kassa.get_setting("lot_balance", ""))
-                  or purchase_balance_region())
-        path = Path(tempfile.gettempdir()) / f"majestic_kassa_bal_{token}.png"
-        for _attempt in range(3):
-            if (not self.pending_lot
-                    or self.pending_lot.get("token") != token):
-                return
-            time.sleep(0.45)
-            if (not self.pending_lot
-                    or self.pending_lot.get("token") != token):
-                return
-            image = capture_region(region)
-            if image is None:
-                continue
-            try:
-                save_ocr_image(image, path, target_width=420)
-            except OSError:
-                return
-            value = money_from_text(ocr_file(path))
-            if value is None or value == before:
-                continue
-            if before >= total and abs((before - value) - total) <= max(
-                    150, int(total * 0.15)):
-                self.lot_confirm_q.put((token, account, value))
-                return
-
-    def _poll_pending_lot(self):
-        """Пишем покупку только после списания с баланса или уведомления (3 с)."""
-        pending = self.pending_lot
-        if not pending:
-            return
-        lot = pending["lot"]
-        total = int(lot["total_price"])
-        clicked_account = pending.get("account")
-        if clicked_account not in ("cash", "bank"):
-            clicked_account = None
-        try:
-            rows = self.kassa.db.execute(
-                "SELECT * FROM ops WHERE source='auto' AND kind='out' AND id>? "
-                "ORDER BY id", (pending["base_id"],)).fetchall()
-        except sqlite3.Error:
-            rows = []
-        chosen = next((r for r in rows if int(r["amount"] or 0) == total), None)
-        if chosen is None and len(rows) == 1:
-            amount = int(rows[0]["amount"] or 0)
-            if abs(amount - total) <= max(150, int(total * 0.15)):
-                chosen = rows[0]
-        if chosen is not None:
-            account = clicked_account or (
-                chosen["account"] if chosen["account"] in ("cash", "bank")
-                else "bank")
-            self.kassa.lot_apply_auto(chosen["id"], lot, account)
-            self.pending_lot = None
-            self._finish_lot(lot, account)
-            return
-        for event in list(self.kassa.chat_events):
-            if event.get("used") or event.get("kind") != "out":
-                continue
-            if int(event.get("amount") or 0) != total or not event.get("ts"):
-                continue
-            if (datetime.now() - event["ts"]).total_seconds() > 12:
-                continue
-            account = clicked_account or self.last_balance_account or \
-                self.kassa.get_setting("import_account", "bank")
-            if account not in ("cash", "bank"):
-                account = "bank"
-            event["used"] = True
-            self.kassa.lot_record_notify(lot, account)
-            self.pending_lot = None
-            self._finish_lot(lot, account)
-            return
-        if time.time() > pending["deadline"]:
-            self.pending_lot = None
-            self.toast(f"Покупка «{lot['item']}» не подтверждена — в историю "
-                       "не записана", C_AMBER)
-
-    def _finish_lot(self, lot, account):
-        self.lot_last = ((str(lot.get("name", "")).lower(),
-                          int(lot.get("total_price") or 0), account),
-                         time.time())
-        self.after_change()
-        self.toast(
-            f"Покупка: {lot['item']} · −{fmt(lot['total_price'])} $ · "
-            f"{lot.get('payment') or ('Наличные' if account == 'cash' else 'Банк')}"
-            f" · к средней {lot.get('verdict') or '—'}", C_GREEN)
-
-    def _refresh_live_import_ui(self):
-        btn = getattr(self.main, "live_import_btn", None)
-        if btn is not None:
-            try:
-                btn.config(text="Остановить авто-импорт (F8)"
-                           if self.live_import_on else "Авто-импорт (F8)")
-            except tk.TclError:
-                pass
-        lbl = getattr(self.main, "live_import_lbl", None)
-        if lbl is not None:
-            try:
-                if self.live_import_on:
-                    lbl.config(text=f"● Авто-импорт: вкл · добавлено {self.live_import_seen}",
-                               fg=C_GREEN)
-                else:
-                    lbl.config(text="", fg=C_MUTED)
-            except tk.TclError:
-                pass
-
-    def _start_live_import(self):
-        if self.live_import_on:
-            return
-        region = parse_region(self.kassa.get_setting("import_region", ""))
-        if not region:
-            return
-        self._live_import_region = region
-        stop = threading.Event()
-        self.live_import_stop = stop
-        self.live_import_on = True
-        self.live_import_seen = 0
-        self._refresh_live_import_ui()
-        threading.Thread(target=self._live_import_worker, args=(stop,),
-                         daemon=True).start()
-        self.toast("Авто-импорт покупок включён: читаю историю каждые 0.8 с", C_GREEN)
-
-    def stop_live_import(self):
-        self.live_import_on = False
-        stop = self.live_import_stop
-        self.live_import_stop = None
-        if stop is not None:
-            stop.set()
-        self._refresh_live_import_ui()
-
-    def toggle_live_import(self):
-        if self.live_import_on:
-            self.stop_live_import()
-            self.toast("Авто-импорт покупок остановлен", C_MUTED)
-            return
-        region = parse_region(self.kassa.get_setting("import_region", ""))
-        if not region:
-            self.show_main()
-            messagebox.showinfo(
-                APP, "Сначала выбери, где на экране история покупок:\n\n"
-                     "1. Открой в игре планшет → Маркетплейс → История покупок.\n"
-                     "2. Нажми ОК и обведи мышкой список покупок.\n\n"
-                     "После этого авто-импорт (F8) будет читать его каждые 0.8 с.",
-                parent=self.main.pages.get("logs") or self.root)
-            self.pick_import_region(then_live=True, scan=False)
-            return
-        self._start_live_import()
-
-    def _live_import_worker(self, stop):
-        """Лёгкий цикл 0.8 с: снимок зоны, серый диф; OCR только при изменениях."""
-        _load_pil()
-        path = Path(tempfile.gettempdir()) / "majestic_kassa_live_import.png"
-        prev_sig = None
-        while not stop.is_set():
-            started = time.time()
-            try:
-                if not game_foreground():
-                    prev_sig = None
-                    stop.wait(1.0)
-                    continue
-                region = self._live_import_region
-                if not region:
-                    break
-                image, sig = grab_region_gray(region)
-                if image is not None and frames_differ(prev_sig, sig):
-                    prev_sig = sig
-                    scale = max(1, min(3, 5200 // max(image.size)))
-                    if scale > 1:
-                        image = image.resize(
-                            (image.width * scale, image.height * scale),
-                            Image.LANCZOS)
-                    image.save(path)
-                    rows = parse_purchase_lines(ocr_lines(path))
-                    if rows:
-                        self.live_import_q.put(rows)
-            except Exception:
-                pass
-            stop.wait(max(0.05, 0.8 - (time.time() - started)))
-
-    def _apply_live_rows(self, rows):
-        if not rows or not self.kassa:
-            return
-        fresh, _skipped = self.kassa.split_import(rows)
-        if not fresh:
-            return
-        server = config_get("default_server_id", "RU1")
-        if server not in MARKET_SERVER_LABEL:
-            server = "RU1"
-        account = self.kassa.get_setting("import_account", "bank")
-        if account not in ("cash", "bank"):
-            account = "bank"
-        count = self.kassa.import_purchases(fresh, account, server_id=server)
-        self.live_import_seen += count
-        self._refresh_live_import_ui()
-        self.after_change()
-        self.toast(f"Авто-импорт: добавлено покупок: {count}", C_GREEN)
-
     # --- жизненный цикл ---
     def tick(self):
         self.tick_job = None
-        self._tracking_on = self.kassa.get_setting("ocr_on", "1") == "1"
         self._update_online_activity()
+        if time.time() - getattr(self, "_recurring_check", 0.0) >= 60.0:
+            self._recurring_check = time.time()
+            try:
+                self.main.notify_recurring()
+            except Exception:
+                pass
         if self.game_only and not self.in_game:
             return
         try:
@@ -16543,14 +14555,13 @@ class App:
         except Exception:
             pass
         page = getattr(self.main, "current_page", "")
-        if page == "home":
-            self.main._update_auto_status()
-        elif page == "online":
+        if page == "online":
             self.main._refresh_online()
-        self.tick_job = self.root.after(1000, self.tick)
+        # Без игры нечего обновлять каждую секунду — реже будим окно.
+        self.tick_job = self.root.after(1000 if self.in_game else 2500, self.tick)
 
     def hide_to_tray(self):
-        """Крестик прячет окно в трей: оверлей и автозачёт продолжают работать."""
+        """Крестик прячет окно в трей: оверлей и учёт продолжают работать."""
         if not (self.tray and self.tray.hwnd):
             native_show_window(self.root, 6)      # SW_MINIMIZE
             return
@@ -16558,8 +14569,8 @@ class App:
         if self.kassa.get_setting("tray_hint", "") != "1":
             self.kassa.set_setting("tray_hint", "1")
             self.tray.notify(
-                "Majestic Kassa",
-                "Работает в трее: оверлей и автозачёт продолжают работать. "
+                "Majestic Helper",
+                "Работает в трее: оверлей и учёт продолжают работать. "
                 "Клик по иконке у часов — открыть окно.")
 
     def watch_game(self):
@@ -16569,7 +14580,6 @@ class App:
             self.in_game = running
             self.overlay.in_game = running
             if running:
-                self._arm_balance_ignore()
                 self.kassa.start_session()
                 self.kassa.start_online()
             else:
@@ -16609,222 +14619,7 @@ class App:
                 self.show_main()
             elif hid == 3:
                 self.toggle_overlay()
-            elif hid == 4:
-                self.import_countdown()
-            elif hid == 5:
-                self.toggle_live_import()
-        idle = (not self.in_game and not self.purchase_test_busy
-                and not self.zone_auto_busy and self.test_q.empty()
-                and getattr(self, "cal_wizard", None) is None)
-        if idle:
-            # Игра не запущена и нет ручных тестов: без OCR/снимков экрана,
-            # только редкий опрос очередей — окно работает без фризов.
-            for q in (self.ocr_q, self.lot_click_q):
-                while not q.empty():
-                    q.get()
-            self.root.after(2000, self.poll_hotkeys)
-            return
-        while not self.ocr_q.empty():
-            acc, value, _text, gen = self.ocr_q.get()
-            if gen != self.ocr_gen:
-                continue
-            if acc == "event":
-                self._handle_balance_event(value)
-                continue
-            if acc == "heal":
-                self._ocr_heal(value, _text)
-                continue
-            if acc == "chat":
-                self._accept_chat(value)
-                continue
-            if acc == "auto":
-                boxes = value.get("boxes") or {}
-                if boxes:
-                    self.remember_boxes(boxes)
-                for name in ("cash", "bank"):
-                    if value.get(name) is None:
-                        continue
-                    preconfirmed = name in self._bal_confirmed
-                    self._bal_confirmed.discard(name)
-                    if not self._balance_accept(name, value[name],
-                                                preconfirmed):
-                        continue
-                    self.last_ocr_at = datetime.now()
-                    before = self.kassa.balance(name)
-                    if self.kassa.auto_sync(name, value[name]):
-                        if self.kassa.balance(name) != before:
-                            self.last_balance_account = name
-                        self.after_change()
-                continue
-            self.last_ocr_at = datetime.now()
-            self.ocr_warn.pop(acc, None)
-            preconfirmed = acc in self._bal_confirmed
-            self._bal_confirmed.discard(acc)
-            if not self._balance_accept(acc, value, preconfirmed):
-                self.ocr_hash[acc] = None    # перечитать тот же кадр для debounce
-                continue
-            before = self.kassa.balance(acc)
-            if self.kassa.auto_sync(acc, value):
-                if self.kassa.balance(acc) != before:
-                    self.last_balance_account = acc
-                self.after_change()
-        # Фиксация сделки по клику и подтверждение списания/уведомлением.
-        while not self.lot_click_q.empty():
-            click_data = self.lot_click_q.get()
-            pre_image = None
-            if isinstance(click_data, (tuple, list)) and len(click_data) >= 3:
-                x, y, clicked_at = click_data[0], click_data[1], click_data[2]
-                if len(click_data) > 3:
-                    pre_image = click_data[3]
-                zone = self._lot_zone or default_purchase_buttons_region()
-                if not zone:
-                    continue
-                zx, zy, zw, zh = zone
-                if not (zx <= x <= zx + zw and zy <= y <= zy + zh):
-                    continue
-                # Левая половина кнопок — «Оплатить наличными», правая — картой.
-                account = "cash" if x < zx + zw / 2.0 else "bank"
-            elif isinstance(click_data, (tuple, list)):
-                clicked_at, account = click_data[0], click_data[1]
-                if len(click_data) > 2:
-                    pre_image = click_data[2]
-            else:
-                clicked_at, account = click_data, "bank"
-            if not game_foreground():
-                continue
-            if account not in ("cash", "bank"):
-                account = "bank"
-            if self.pending_lot or self.lot_busy:
-                continue
-            card = self._lot_card or default_purchase_card_region()
-            self.lot_busy = True
-            row = self.kassa.db.execute(
-                "SELECT COALESCE(MAX(id),0) m FROM ops").fetchone()
-            base_id = int(row["m"] or 0) if row else 0
-            server = config_get("default_server_id", "RU1")
-            if server not in MARKET_SERVER_LABEL:
-                server = "RU1"
-            self._lot_before = {"cash": self.kassa.balance("cash"),
-                                "bank": self.kassa.balance("bank")}
-            threading.Thread(target=self._lot_worker,
-                             args=(clicked_at, card, server, base_id, account,
-                                   pre_image),
-                             daemon=True).start()
-            self._request_event_snapshot(0.8)
-        while not self.lot_result_q.empty():
-            kind, payload, base_id = self.lot_result_q.get()
-            if kind == "ok":
-                key = (str(payload.get("name", "")).lower(),
-                       int(payload.get("total_price") or 0),
-                       payload.get("account"))
-                last = self.lot_last
-                if last and last[0] == key and time.time() - last[1] < 3.0:
-                    continue
-                account = payload.get("account")
-                if account not in ("cash", "bank"):
-                    account = "bank"
-                total = int(payload.get("total_price") or 0)
-                if total < 1:
-                    self.toast("Покупка: не распознана сумма", C_AMBER)
-                    continue
-                # Снимок окна распознан (название + сумма) — записываем сразу,
-                # не дожидаясь подтверждения по балансу (важно для оплаты картой
-                # и цен вроде $1). Баланс потом лишь сверится с этой записью.
-                chosen = None
-                try:
-                    rows = self.kassa.db.execute(
-                        "SELECT * FROM ops WHERE source='auto' AND kind='out' "
-                        "AND id>? ORDER BY id", (base_id,)).fetchall()
-                except sqlite3.Error:
-                    rows = []
-                chosen = next((r for r in rows
-                               if int(r["amount"] or 0) == total), None)
-                if chosen is None and len(rows) == 1:
-                    amount = int(rows[0]["amount"] or 0)
-                    if abs(amount - total) <= max(150, int(total * 0.15)):
-                        chosen = rows[0]
-                if chosen is not None:
-                    self.kassa.lot_apply_auto(chosen["id"], payload, account)
-                else:
-                    self.kassa.lot_record_notify(payload, account)
-                self._finish_lot(payload, account)
-            else:
-                self.toast(f"Покупка: {payload}", C_AMBER)
-        while not self.lot_confirm_q.empty():
-            token, account, value = self.lot_confirm_q.get()
-            pending = self.pending_lot
-            if not pending or pending.get("token") != token:
-                continue
-            lot = pending["lot"]
-            total = int(lot["total_price"])
-            before = int((pending.get("before") or {}).get(account, 0))
-            if (before > 0 and value < before
-                    and abs((before - value) - total) <= max(
-                        150, int(total * 0.15))):
-                if self.kassa.get_setting(f"ocr_ready_{account}", "0") != "1":
-                    self.kassa.set_setting(f"ocr_ready_{account}", "1")
-                if self.kassa.auto_sync(account, value):
-                    self.last_balance_account = account
-                    self.after_change()
-        self._poll_pending_lot()
-        while not self.live_import_q.empty():
-            self._apply_live_rows(self.live_import_q.get())
-        while not self.test_q.empty():
-            acc, value, info, gen = self.test_q.get()
-            if gen != self.ocr_gen:
-                continue
-            if acc == "import":
-                self._show_import(value, info)
-                continue
-            if acc == "purchase_test":
-                self.purchase_test_busy = False
-                self.main.show_purchase_test(value, info)
-                continue
-            if acc == "zone_autocal":
-                self.zone_auto_busy = False
-                self._apply_auto_zones(value, info)
-                continue
-            if acc in ("cal_money", "cal_zones", "cal_check"):
-                if acc == "cal_zones":
-                    self.zone_auto_busy = False
-                wizard = getattr(self, "cal_wizard", None)
-                if wizard is not None:
-                    wizard.on_result(acc, value, info)
-                continue
-            if acc == "chat":
-                self.main.show_chat_test(value)
-                continue
-            if acc == "auto" and self.in_game:
-                # «Проверить сейчас» только выравнивает баланс: разницу с прошлым
-                # чтением не записываем как доход/расход (это не операция, а сверка).
-                cash, bank = value
-                for name, number in (("cash", cash), ("bank", bank)):
-                    if number is not None:
-                        self.last_ocr_at = datetime.now()
-                        self.kassa.reconcile(name, number)
-                if isinstance(info, dict):
-                    if info:
-                        self.remember_boxes(info)
-                    info = ""
-                self.after_change()
-            self.main.show_ocr_test(acc, value, info)
-        self._flush_pending_balance_change()
         self.root.after(250, self.poll_hotkeys)
-
-    def _ocr_heal(self, acc, is_auto):
-        """Область перестала читаться: авто-место ищем заново, про ручное — пишем."""
-        self.ocr_fail[acc] = 0
-        if is_auto:
-            self.kassa.set_setting(f"ocr_{acc}", "")
-            self.kassa.set_setting(f"ocr_{acc}_auto", "")
-            self.ocr_hash.clear()
-            self.ocr_warn.pop(acc, None)
-            label = getattr(self.main, "ocr_labels", {}).get(acc)
-            if label is not None:
-                label.config(text=self.main._region_text(acc))
-        else:
-            self.ocr_warn[acc] = True
-        self.main._update_auto_status()
 
     def open_op(self):
         if self.op_form and self.op_form.win.winfo_exists():
@@ -16872,19 +14667,6 @@ class App:
         self.kassa.discard_stale_open()
         self.profile_name = name
         write_last_profile(name)
-        self.ocr_gen += 1
-        self.chat_seen.clear()
-        self.chat_last_scan = 0.0
-        self.last_auto_scan = 0.0
-        self.ocr_warn.clear()
-        self.last_ocr_at = None
-        self._pending_balance_change = None
-        self._tracking_on = self.kassa.get_setting("ocr_on", "1") == "1"
-        self._event_swap = self.kassa.get_setting("ocr_swap", "0") == "1"
-        self._balance_poll_on = balance_poll_enabled(self.kassa)
-        self._balance_poll_ms = balance_poll_interval(self.kassa)
-        self._load_online_activity()
-        self.reset_ocr_state()
         if game_running():
             self.kassa.start_session()
             self.kassa.start_online()
@@ -16892,6 +14674,7 @@ class App:
         self.overlay.refresh()
         self.main.sync_settings()
         self.main.refresh()
+        self.main._refresh_fletcher()
 
     def switch_profile(self, name):
         files = list_profiles()
@@ -16954,395 +14737,6 @@ class App:
             return False
         return True
 
-    # --- импорт покупок с планшета ---
-    def import_countdown(self):
-        if self.import_busy:
-            return
-        region = parse_region(self.kassa.get_setting("import_region", ""))
-        if not region:
-            self.show_main()
-            messagebox.showinfo(
-                APP, "Сначала выбери, где на экране история покупок:\n\n"
-                     "1. Открой в игре планшет → Маркетплейс → История покупок.\n"
-                     "2. Нажми ОК — экран потемнеет. Переключись в игру "
-                     "(Alt+Tab) и обведи мышкой список покупок.\n\n"
-                     "Дальше программа запомнит это место.",
-                parent=self.main.pages.get("logs") or self.root)
-            self.pick_import_region()
-            return
-        self.import_busy = True
-        note = tk.Toplevel(self.root)
-        note.overrideredirect(True)
-        note.attributes("-topmost", True)
-        note.configure(bg=C_CARD)
-        label = tk.Label(note, bg=C_CARD, fg=C_TEXT, font=(F, 12, "bold"))
-        label.pack(padx=18, pady=12)
-        note.update_idletasks()
-        x = (note.winfo_screenwidth() - note.winfo_reqwidth()) // 2
-        note.geometry(f"+{x}+30")
-
-        def tick(n):
-            if n <= 0:
-                note.destroy()
-                self._scan_purchases(region)
-            else:
-                label.config(
-                    text=f"Сканирую покупки через {n}… Открой историю в планшете")
-                note.after(1000, lambda: tick(n - 1))
-
-        tick(5)
-
-    def pick_import_region(self, then_live=False, scan=True):
-        if self.import_busy and not then_live:
-            return
-
-        def done(region):
-            if not region or not self.kassa:
-                return
-            self.kassa.set_setting("import_region", ",".join(map(str, region)))
-            self._live_import_region = region
-            update = getattr(self.main, "_update_lot_labels", None)
-            if update:
-                update()
-            if then_live:
-                self._start_live_import()
-            elif scan:
-                self.import_busy = True
-                self._scan_purchases(region)
-
-        hint = ("Обведи мышкой историю покупок · Esc — отмена" if then_live
-                else "Обведи мышкой список покупок · Esc — отмена")
-        RegionPicker(self, done, hint)
-
-    def _scan_purchases(self, region):
-        threading.Thread(target=self._purchase_worker,
-                         args=(region, self.ocr_gen), daemon=True).start()
-
-    def _purchase_worker(self, region, gen):
-        _load_pil()
-        try:
-            image = capture_region(region)
-            if image is None:
-                self.test_q.put(("import", None, "не удалось сделать скриншот", gen))
-                return
-            scale = max(1, min(3, 5200 // max(image.size)))
-            if scale > 1:
-                image = image.resize((image.width * scale, image.height * scale),
-                                     Image.LANCZOS)
-            path = Path(tempfile.gettempdir()) / "majestic_kassa_import.png"
-            image.save(path)
-            self.test_q.put(("import", parse_purchase_lines(ocr_lines(path)), "", gen))
-        except Exception as exc:
-            self.test_q.put(("import", None, str(exc), gen))
-        finally:
-            self.import_busy = False
-
-    def _show_import(self, rows, error):
-        parent = self.main.pages.get("logs") or self.main.app.root
-        if rows is None:
-            messagebox.showinfo(
-                APP, "Не удалось прочитать экран.\n"
-                     "Проверь, что планшет открыт, и попробуй ещё раз."
-                     + (f"\n\n{error}" if error else ""), parent=parent)
-            return
-        if not rows:
-            messagebox.showinfo(
-                APP, "Покупок не видно.\n\n"
-                     "Открой: планшет → Маркетплейс → История покупок. "
-                     "Строки должны быть видны на экране.", parent=parent)
-            return
-        fresh, skipped = self.kassa.split_import(rows)
-        if not fresh:
-            messagebox.showinfo(
-                APP, "Новых покупок нет — все уже записаны.\n"
-                     "Если покупок больше, прокрути список и просканируй ещё.",
-                parent=parent)
-            return
-        ImportForm(self, fresh, skipped)
-
-    # --- автозачёт ---
-    def reset_ocr_state(self):
-        self.ocr_hash.clear()
-        self.chat_hash = None
-        self.chat_sig = None
-        self.chat_first = True
-        self._reset_balance_tracking()
-        self._balance_ignore_until = 0.0
-        self._game_fg_prev = False
-        self.purchase_modal_open = False
-        self._modal_checked_at = 0.0
-
-    def swap_money(self):
-        return self.kassa.get_setting("ocr_swap", "0") == "1"
-
-    def detect_screen_money(self, swap, avoid=None):
-        """Скриншот левого нижнего угла -> (нал, банк, рамка нал, рамка банк)."""
-        _load_pil()
-        _load_mss()
-        if ImageGrab is None and mss is None:
-            return None, None, None, None
-        x, y, w, h = auto_strip()
-        image = capture_region((x, y, w, h))
-        if image is None:
-            return None, None, None, None
-        path = Path(tempfile.gettempdir()) / "majestic_kassa_auto.png"
-        try:
-            image.save(path)
-        except OSError:
-            return None, None, None, None
-        return detect_money(ocr_lines(path), x, y, swap, avoid)
-
-    def remember_boxes(self, boxes):
-        """Запоминает, где на экране числа: дальше читаются только эти клочки."""
-        for acc, box in boxes.items():
-            if box["w"] <= 0 or box["h"] <= 0:
-                continue
-            pad = 4
-            region = (max(0, box["x"] - pad), max(0, box["y"] - pad),
-                      box["w"] + pad * 2, box["h"] + pad * 2)
-            self.kassa.set_setting(f"ocr_{acc}", ",".join(map(str, region)))
-            self.kassa.set_setting(f"ocr_{acc}_auto", "1")
-            self.ocr_fail[acc] = 0
-            self.ocr_warn.pop(acc, None)
-            if getattr(self.main, "ocr_labels", None) and acc in self.main.ocr_labels:
-                self.main.ocr_labels[acc].config(text=self.main._region_text(acc))
-
-    @staticmethod
-    def _event_text_lines(items):
-        rows = sorted((r for r in (items or []) if isinstance(r, dict)),
-                      key=lambda r: (int(r.get("y", 0) or 0),
-                                     int(r.get("x", 0) or 0)))
-        return "\n".join(str(r.get("text", "") or "").strip()
-                         for r in rows if str(r.get("text", "") or "").strip())
-
-    def _capture_event_payload(self, direction="", baseline=False):
-        """Фоновый снимок: баланс HUD + чат + плашка уведомлений через winocr."""
-        _load_pil()
-        result = {"cash": None, "bank": None, "delta": None}
-        regions = self._event_regions or {}
-        avoid = self._event_avoid
-        swap = bool(self._event_swap)
-        if not (regions.get("cash") and regions.get("bank")):
-            x, y, w, h = auto_strip()
-            image = capture_region((x, y, w, h))
-            if image is not None:
-                items = ocr_pil_lines(image, "majestic_kassa_event_auto.png")
-                cash, bank, _cb, _bb = detect_money(items, x, y, swap, avoid)
-                result["cash"], result["bank"] = cash, bank
-        for acc in ("cash", "bank"):
-            region = regions.get(acc)
-            if not region:
-                continue
-            region = expand_region(region)
-            if avoid and rects_overlap(region, avoid):
-                continue
-            image = capture_region(region)
-            if image is None:
-                continue
-            try:
-                scale = max(2, min(4, 360 // max(1, image.width)))
-                scale = min(scale, max(1, 5200 // max(1, max(image.size))))
-                if scale > 1:
-                    image = image.resize(
-                        (image.width * scale, image.height * scale),
-                        Image.LANCZOS)
-            except Exception:
-                pass
-            items = ocr_pil_lines(image, f"majestic_kassa_event_{acc}.png")
-            value = money_from_text(self._event_text_lines(items))
-            if value is not None:
-                result[acc] = value
-        if not baseline:
-            for key, region, tmp_name in (
-                    ("chat", event_chat_region(),
-                     "majestic_kassa_event_chat.png"),
-                    ("notify", event_notify_region(),
-                     "majestic_kassa_event_notify.png")):
-                image = capture_region(region)
-                if image is None:
-                    result[key] = ""
-                    continue
-                try:
-                    if max(image.size) < 1600:
-                        image = image.resize(
-                            (image.width * 2, image.height * 2),
-                            Image.LANCZOS)
-                except Exception:
-                    pass
-                items = ocr_pil_lines(image, tmp_name)
-                result[key] = self._event_text_lines(items)
-            if direction == "out":
-                region = money_strip_region()
-                if not (avoid and rects_overlap(expand_region(region), avoid)):
-                    image = capture_region(region)
-                    if image is not None:
-                        try:
-                            if max(image.size) < 1600:
-                                image = image.resize(
-                                    (image.width * 2, image.height * 2),
-                                    Image.LANCZOS)
-                        except Exception:
-                            pass
-                        items = ocr_pil_lines(
-                            image, "majestic_kassa_event_delta.png")
-                        result["delta"] = parse_negative_delta(
-                            self._event_text_lines(items))
-        result["direction"] = direction
-        result["ts"] = time.time()
-        result["baseline"] = bool(baseline)
-        return result
-
-    def _event_tracker_loop(self):
-        """Лёгкий фоновый цикл: <1 мс проверка пикселей, winocr только по триггеру."""
-        last_fire = 0.0
-        active_start = None
-        baseline_ready = False
-        libs_ready = False
-        sct = None
-        poll_on = True
-        poll_ms = 1.8
-        next_poll = 0.0
-        poll_sig = None
-        poll_values = None
-        try:
-            while not self._event_stop.is_set():
-                try:
-                    if not self._tracking_on or not game_running():
-                        active_start = None
-                        baseline_ready = False
-                        poll_sig = None
-                        if sct is not None:
-                            try:
-                                sct.close()
-                            except Exception:
-                                pass
-                            sct = None
-                        # Игра не запущена: ни mss, ни winocr, ни пикселей.
-                        time.sleep(2.0)
-                        continue
-                    if not (self.in_game and game_foreground()):
-                        active_start = None
-                        baseline_ready = False
-                        poll_sig = None
-                        self._event_stop.wait(0.4)
-                        continue
-                    if not libs_ready:
-                        _load_pil()
-                        _load_mss()
-                        _load_numpy()
-                        libs_ready = True
-                    now = time.time()
-                    # Настройки поллинга кэширует ocr_tick (GUI-поток): база из
-                    # этого потока недоступна.
-                    poll_on = getattr(self, "_balance_poll_on", True)
-                    poll_ms = getattr(self, "_balance_poll_ms", 1.8)
-                    if active_start is None:
-                        active_start = now
-                        baseline_ready = False
-                    if not baseline_ready:
-                        # После входа в игру/Alt+Tab один раз снимаем точку отсчёта.
-                        if now - active_start >= 5.2:
-                            baseline_ready = True
-                            gen = self.ocr_gen
-                            payload = self._capture_event_payload(
-                                "", baseline=True)
-                            poll_values = {"cash": payload.get("cash"),
-                                           "bank": payload.get("bank")}
-                            if gen == self.ocr_gen and not self._event_stop.is_set():
-                                self.ocr_q.put(("event", payload, "", gen))
-                        self._event_stop.wait(0.25)
-                        continue
-                    if mss is None:
-                        self._event_stop.wait(1.0)
-                        continue
-                    if sct is None:
-                        sct = mss.mss()
-                    x, y, w, h = money_strip_region()
-                    shot = sct.grab({"left": x, "top": y,
-                                     "width": w, "height": h})
-                    direction = money_trigger_from_bgra(
-                        shot.bgra, shot.width, shot.height)
-                    if direction:
-                        if now - last_fire < 1.2:
-                            self._event_stop.wait(0.12)
-                            continue
-                        last_fire = now
-                        poll_sig = None
-                        poll_values = None
-                        self._event_stop.wait(0.35)   # анимация цифр затихает
-                        gen = self.ocr_gen
-                        payload = self._capture_event_payload(direction)
-                        if gen == self.ocr_gen and not self._event_stop.is_set():
-                            self.ocr_q.put(("event", payload, "", gen))
-                        self._event_stop.wait(0.2)
-                        continue
-                    # Резервный поллинг: Redux-моды вырезают цветную вспышку дельты,
-                    # поэтому раз в ~1.8 с сравниваем серый кадр зоны баланса.
-                    if not poll_on or now < next_poll:
-                        self._event_stop.wait(0.12)
-                        continue
-                    next_poll = now + poll_ms
-                    if now - last_fire < 1.2:
-                        self._event_stop.wait(0.12)
-                        continue
-                    if (now < getattr(self, "_balance_ignore_until", 0.0)
-                            or getattr(self, "purchase_modal_open", False)
-                            or self.pending_lot or self.lot_busy):
-                        self._event_stop.wait(0.12)
-                        continue
-                    px, py, pw, ph = auto_strip()
-                    ps = sct.grab({"left": px, "top": py,
-                                   "width": pw, "height": ph})
-                    sig = gray_signature_bgra(ps.bgra, ps.width, ps.height)
-                    if frames_differ(poll_sig, sig):
-                        gen = self.ocr_gen
-                        payload = self._capture_event_payload("auto")
-                        values = {"cash": payload.get("cash"),
-                                  "bank": payload.get("bank")}
-                        if (values["cash"] is not None
-                                or values["bank"] is not None):
-                            poll_sig = sig
-                        if values != poll_values and (
-                                values["cash"] is not None
-                                or values["bank"] is not None):
-                            poll_values = values
-                            if (gen == self.ocr_gen
-                                    and not self._event_stop.is_set()):
-                                self.ocr_q.put(("event", payload, "", gen))
-                    self._event_stop.wait(0.12)
-                except Exception:
-                    try:
-                        if sct is not None:
-                            sct.close()
-                    except Exception:
-                        pass
-                    sct = None
-                    self._event_stop.wait(0.5)
-        finally:
-            try:
-                if sct is not None:
-                    sct.close()
-            except Exception:
-                pass
-
-    def _request_event_snapshot(self, delay=0.8):
-        """Оплата на маркетплейсе: разовый OCR-снимок баланса и уведомлений."""
-        gen = self.ocr_gen
-
-        def run():
-            try:
-                if delay:
-                    time.sleep(delay)
-                if gen != self.ocr_gen:
-                    return
-                payload = self._capture_event_payload("out")
-                if gen == self.ocr_gen:
-                    self.ocr_q.put(("event", payload, "", gen))
-            except Exception:
-                pass
-
-        threading.Thread(target=run, daemon=True, name="event-snapshot").start()
-
     def _load_online_activity(self):
         today = date.today().isoformat()
         secs = 0.0
@@ -17383,7 +14777,7 @@ class App:
             self._active_today_date = today
             self._active_today_secs = 0.0
             self._active_last_save = 0.0
-        if (self.in_game and self._tracking_on and game_foreground()
+        if (self.in_game and game_foreground()
                 and idle_seconds() < 90.0 and dt > 0):
             self._active_today_secs = getattr(
                 self, "_active_today_secs", 0.0) + dt
@@ -17398,786 +14792,8 @@ class App:
         self._active_hour_secs = sum(dt for _ts, dt in chunks)
         self._save_online_activity()
 
-    def _finalize_balance_change(self, account, delta, new_value, text, data=None):
-        old_value = int(self.kassa.balance(account))
-        new_value = int(new_value)
-        delta = int(delta)
-        data = data or {}
-        if delta < 0:
-            drop = old_value - new_value
-            red = int(data.get("delta") or 0)
-            if (red > 0 and drop > 0
-                    and abs(drop - red) > max(1, int(red * 0.05))):
-                if red > old_value:
-                    return False
-                new_value = old_value - red
-                delta = -red
-                drop = red
-            if (old_value > 0 and new_value * 2 < old_value
-                    and not getattr(self, "pending_lot", None)
-                    and not data.get("_balance_confirmed")):
-                # Обвал больше чем в 2 раза без клика оплаты: только после
-                # подтверждения несколькими одинаковыми кадрами.
-                return False
-        kind = "in" if delta > 0 else "out"
-        amount = abs(int(delta))
-        category = classify_notification(text)
-        if category:
-            item = event_item_from_text(category, text, category)
-        else:
-            if self.in_game and game_running() and game_foreground():
-                try:
-                    self._check_purchase_modal(self._event_avoid)
-                except Exception:
-                    pass
-            tablet_open = bool(getattr(self, "purchase_modal_open", False)
-                               or self.pending_lot or self.lot_busy)
-            category, item = classify_without_notification(
-                kind, account, amount, tablet_open)
-        self.kassa.add(kind, amount, account, category, item,
-                       source="auto", apply=False)
-        self.kassa.set_balance(account, int(new_value))
-        self.kassa.set_setting(f"ocr_ready_{account}", "1")
-        self.last_balance_account = account
-        return True
-
-    def _flush_pending_balance_change(self, now=None, force=False):
-        pending = self._pending_balance_change
-        if not pending:
-            return
-        now = time.time() if now is None else now
-        if not force and now - pending.get("ts", 0.0) < 1.5:
-            return
-        self._pending_balance_change = None
-        if self._finalize_balance_change(
-                pending["account"], pending["delta"], pending["value"],
-                pending.get("text", ""), pending.get("data")):
-            self.after_change()
-
-    def _handle_balance_event(self, data):
-        """GUI-поток: применяет снимок трекера, фильтр банкомата и классификатор."""
-        if not isinstance(data, dict):
-            return
-        now = time.time()
-        if data.get("baseline"):
-            self._reset_balance_tracking()
-            changed = False
-            for acc in ("cash", "bank"):
-                value = data.get(acc)
-                if value is None:
-                    continue
-                self.kassa.set_balance(acc, int(value))
-                self.kassa.set_setting(f"ocr_ready_{acc}", "1")
-                changed = True
-            if changed:
-                self.last_ocr_at = datetime.now()
-                self.after_change()
-            return
-        if data.get("_probe"):
-            saved = getattr(self, "_bal_probe_ctx", None) or {}
-            for key in ("chat", "notify", "delta"):
-                if not data.get(key) and saved.get(key):
-                    data[key] = saved[key]
-        elif data.get("chat") or data.get("notify") or data.get("delta"):
-            self._bal_probe_ctx = {"chat": data.get("chat") or "",
-                                   "notify": data.get("notify") or "",
-                                   "delta": data.get("delta")}
-        if now < getattr(self, "_balance_ignore_until", 0.0):
-            return
-        self._flush_pending_balance_change(now)
-        updates = {}
-        suspicious = []
-        source = str(data.get("direction") or "")
-        for acc in ("cash", "bank"):
-            value = data.get(acc)
-            if value is None:
-                continue
-            value = int(value)
-            if self.kassa.get_setting(f"ocr_ready_{acc}", "0") != "1":
-                self.kassa.set_balance(acc, value)
-                self.kassa.set_setting(f"ocr_ready_{acc}", "1")
-                continue
-            prev = int(self.kassa.balance(acc))
-            if value < prev:
-                red = int(data.get("delta") or 0)
-                if (red > 0
-                        and abs((prev - value) - red) > max(1, int(red * 0.05))):
-                    # Баланс похож на обрезанный: берём точную сумму из -$X.
-                    if red > prev:
-                        continue
-                    value = prev - red
-            if value == prev:
-                if self._bal_candidate.get(acc) is not None:
-                    self._bal_candidate[acc] = None
-                    self._bal_count[acc] = 0
-                    self._bal_unconfirmed[acc] = False
-                continue
-            if (value < prev and prev > 0 and value * 2 < prev
-                    and not getattr(self, "pending_lot", None)):
-                if not self._balance_frame_ok(acc, value, source=source):
-                    self._schedule_balance_probe(source)
-                    return
-                suspicious.append(acc)
-            elif self._bal_candidate.get(acc) is not None:
-                self._bal_candidate[acc] = None
-                self._bal_count[acc] = 0
-                self._bal_unconfirmed[acc] = False
-            updates[acc] = (prev, value)
-        if suspicious:
-            data["_balance_confirmed"] = True
-            self._bal_probe_ctx = None
-            for acc in suspicious:
-                self._bal_candidate[acc] = None
-                self._bal_count[acc] = 0
-                self._bal_unconfirmed[acc] = False
-        self.last_ocr_at = datetime.now()
-        if not updates:
-            if (data.get("_probe")
-                    and any(getattr(self, "_bal_unconfirmed", {}).values())):
-                self._schedule_balance_probe(source)
-            return
-        text = "\n".join(x for x in (data.get("notify"), data.get("chat")) if x)
-        deltas = {acc: new - prev for acc, (prev, new) in updates.items()}
-        pending = self._pending_balance_change
-        if pending and now - pending.get("ts", 0.0) <= 1.5:
-            acc = pending["account"]
-            other = "bank" if acc == "cash" else "cash"
-            if other in deltas and deltas[other] == -pending["delta"]:
-                amount = abs(int(pending["delta"]))
-                from_acc = acc if pending["delta"] < 0 else other
-                to_acc = other if from_acc == acc else acc
-                self.kassa.add_transfer(amount, from_acc, to_acc)
-                self.kassa.set_balance(acc, int(pending["value"]))
-                self.kassa.set_setting(f"ocr_ready_{acc}", "1")
-                self.kassa.set_balance(other, int(updates[other][1]))
-                self.kassa.set_setting(f"ocr_ready_{other}", "1")
-                self._pending_balance_change = None
-                self.last_balance_account = from_acc
-                self.after_change()
-                return
-        if pending:
-            self._flush_pending_balance_change(now, force=True)
-        if (deltas.get("cash") and deltas.get("bank")
-                and deltas["cash"] == -deltas["bank"]):
-            amount = abs(int(deltas["cash"]))
-            from_acc = "cash" if deltas["cash"] < 0 else "bank"
-            to_acc = "bank" if from_acc == "cash" else "cash"
-            self.kassa.add_transfer(amount, from_acc, to_acc)
-            for acc, (_prev, new) in updates.items():
-                self.kassa.set_balance(acc, int(new))
-                self.kassa.set_setting(f"ocr_ready_{acc}", "1")
-            self.last_balance_account = from_acc
-            self.after_change()
-            return
-        if len(deltas) == 1:
-            acc, delta = next(iter(deltas.items()))
-            _prev, new = updates[acc]
-            self._pending_balance_change = {
-                "account": acc, "delta": delta, "value": int(new),
-                "ts": now, "text": text, "data": data}
-            return
-        for acc, (prev, new) in updates.items():
-            self._finalize_balance_change(acc, new - prev, new, text, data)
-        self.after_change()
-
-    def _schedule_balance_probe(self, direction="", delay=0.45):
-        """Добор подтверждающего кадра баланса для подозрительного обвала."""
-        if getattr(self, "_balance_probe_running", False):
-            return
-        self._balance_probe_running = True
-        gen = self.ocr_gen
-
-        def run():
-            try:
-                if delay:
-                    time.sleep(delay)
-                if gen != self.ocr_gen or self._event_stop.is_set():
-                    return
-                payload = self._capture_event_payload(direction, baseline=True)
-                payload["baseline"] = False
-                payload["direction"] = direction
-                payload["_probe"] = True
-                if gen == self.ocr_gen and not self._event_stop.is_set():
-                    self._balance_probe_running = False
-                    self.ocr_q.put(("event", payload, "", gen))
-            except Exception:
-                pass
-            finally:
-                self._balance_probe_running = False
-
-        threading.Thread(target=run, daemon=True,
-                         name="balance-probe").start()
-
-    def ocr_tick(self):
-        """Только кэширует настройки зон и состояние; OCR идёт по триггеру в фоне."""
-        fg = bool(game_foreground())
-        if fg and not getattr(self, "_game_fg_prev", False):
-            # Возврат в игру из Alt+Tab: 5 с игнорируем скачки баланса.
-            self._arm_balance_ignore()
-        self._game_fg_prev = fg
-        self._tracking_on = self.kassa.get_setting("ocr_on", "1") == "1"
-        self._event_swap = self.kassa.get_setting("ocr_swap", "0") == "1"
-        self._balance_poll_on = balance_poll_enabled(self.kassa)
-        self._balance_poll_ms = balance_poll_interval(self.kassa)
-        cash_region = parse_region(self.kassa.get_setting("ocr_cash", ""))
-        bank_region = parse_region(self.kassa.get_setting("ocr_bank", ""))
-        try:
-            avoid = self.overlay.rect()
-        except Exception:
-            avoid = None
-        self._event_avoid = avoid
-        if avoid:
-            for acc, region in (("cash", cash_region), ("bank", bank_region)):
-                if not region or not rects_overlap(region, avoid):
-                    continue
-                if self.kassa.get_setting(f"ocr_{acc}_auto", "1") == "0":
-                    continue
-                self.kassa.set_setting(f"ocr_{acc}", "")
-                self.kassa.set_setting(f"ocr_{acc}_auto", "")
-                if acc == "cash":
-                    cash_region = None
-                else:
-                    bank_region = None
-                label = getattr(self.main, "ocr_labels", {}).get(acc)
-                if label is not None:
-                    label.config(text=self.main._region_text(acc))
-        self._event_regions = {"cash": cash_region, "bank": bank_region}
-        self.ocr_job = self.root.after(2500, self.ocr_tick)
-
-    def _check_purchase_modal(self, avoid=None):
-        """Открыто ли затемнённое окно «Покупка товара» / WIWANG в центре экрана."""
-        now = time.time()
-        if now - getattr(self, "_modal_checked_at", 0.0) < 1.5:
-            return getattr(self, "purchase_modal_open", False)
-        self._modal_checked_at = now
-        opened = False
-        try:
-            region = (self._lot_card
-                      or parse_region(self.kassa.get_setting("lot_card", ""))
-                      or default_purchase_card_region())
-            image = capture_region(region)
-            if image is not None:
-                _load_pil()
-                try:
-                    from PIL import ImageEnhance
-                    if max(image.size) < 1400:
-                        image = image.resize((image.width * 2, image.height * 2),
-                                             Image.Resampling.LANCZOS)
-                    image = ImageEnhance.Contrast(image).enhance(1.35)
-                except Exception:
-                    pass
-                path = (Path(tempfile.gettempdir())
-                        / "majestic_kassa_modal_check.png")
-                image.save(path)
-                lines = ocr_lines(path)
-                text = " ".join(str(line.get("text", "")) for line in lines
-                                if isinstance(line, dict)).lower()
-                opened = (_is_purchase_modal(lines) or "wiwang" in text
-                          or "покупка товара" in text
-                          or "название товара" in text)
-        except Exception:
-            opened = False
-        self.purchase_modal_open = opened
-        return opened
-
-    @staticmethod
-    def _balance_needed_frames(value, prev, ready, source="", pending_lot=None):
-        """4 для обнуления/падения >90%; 5 для обвала >2x от авто-поллинга,
-        3 для обвала >2x по цветовому триггеру (если нет pending_lot)."""
-        value = int(value)
-        prev = int(prev)
-        blur = value == 0 or (bool(ready) and prev > 10000
-                              and value < prev * 0.10)
-        needed = 4 if blur else 2
-        if (bool(ready) and prev > 0 and value * 2 < prev
-                and not pending_lot):
-            needed = max(needed, 5 if source == "auto" else 3)
-        return needed
-
-    def _confirm_balance_frames(self, acc, first, region, path):
-        """3 подряд одинаковых кадра с шагом 0.45 с (обнуление/вуаль — 4)."""
-        first = int(first)
-        prev = self.kassa.balance(acc)
-        ready = self.kassa.get_setting(f"ocr_ready_{acc}", "0") == "1"
-        needed = max(3, self._balance_needed_frames(
-            first, prev, ready, "", getattr(self, "pending_lot", None)))
-        for _ in range(needed - 1):
-            time.sleep(0.45)
-            image, _sig = grab_region_gray(region)
-            if image is None:
-                return None
-            try:
-                save_ocr_image(image, path)
-            except OSError:
-                return None
-            nxt = money_from_text(ocr_file(path))
-            if nxt is None or int(nxt) != first:
-                return None
-        return first
-
-    def _balance_frame_ok(self, acc, value, source=""):
-        """Debounce: изменение пишем после 2 одинаковых кадров, обнуление /
-        падение >90% — после 4, обвал >2x — 5 (авто) или 3 (вспышка)."""
-        value = int(value)
-        prev = self.kassa.balance(acc)
-        ready = self.kassa.get_setting(f"ocr_ready_{acc}", "0") == "1"
-        needed = self._balance_needed_frames(
-            value, prev, ready, source, getattr(self, "pending_lot", None))
-        if self._bal_candidate.get(acc) == value:
-            self._bal_count[acc] = self._bal_count.get(acc, 0) + 1
-        else:
-            self._bal_candidate[acc] = value
-            self._bal_count[acc] = 1
-        if self._bal_count[acc] < needed:
-            self._bal_unconfirmed[acc] = True
-            return False
-        self._bal_unconfirmed[acc] = False
-        return True
-
-    def _balance_accept(self, acc, value, preconfirmed=False, source=""):
-        """Фильтры ложных списаний: затемнение, debounce и открытый планшет."""
-        now = time.time()
-        if now < getattr(self, "_balance_ignore_until", 0.0):
-            # Первые 5 с после входа в игру / Alt+Tab: скачки не пишем.
-            self._bal_candidate[acc] = None
-            self._bal_count[acc] = 0
-            self._bal_unconfirmed[acc] = False
-            return False
-        if (getattr(self, "purchase_modal_open", False)
-                and now - getattr(self, "_modal_checked_at", 0.0) < 5.0
-                and not self.pending_lot and not self.lot_busy):
-            # Планшет/покупка открыты: фоновые колебания баланса не пишем.
-            self._bal_candidate[acc] = None
-            self._bal_count[acc] = 0
-            self._bal_unconfirmed[acc] = False
-            return False
-        if preconfirmed:
-            # 3 одинаковых кадра подряд (0.45 с) уже подтверждены воркером.
-            self._bal_candidate[acc] = None
-            self._bal_count[acc] = 0
-            self._bal_unconfirmed[acc] = False
-            return True
-        return self._balance_frame_ok(acc, value, source)
-
-    def _accept_chat(self, events):
-        """Новые строки чата -> причины для ближайшего изменения баланса."""
-        now = time.time()
-        fresh = []
-        for event in events:
-            key = (event["kind"], event["amount"], event["item"].lower())
-            if now - self.chat_seen.get(key, -999) < 12:
-                continue
-            self.chat_seen[key] = now
-            fresh.append(event)
-        if self.chat_first:            # при запуске старые строки не записываем
-            self.chat_first = False
-            return
-        for event in fresh:
-            event["ts"] = datetime.now()
-            event["used"] = False
-            self.kassa.chat_events.append(event)
-        self.kassa.chat_events[:] = [
-            e for e in self.kassa.chat_events
-            if not e["used"] and (now - e["ts"].timestamp()) < 90]
-        if len(self.chat_seen) > 500:
-            self.chat_seen = {k: v for k, v in self.chat_seen.items()
-                              if now - v < 12}
-
-    def chat_area(self):
-        return parse_region(self.kassa.get_setting("ocr_chat", "")) or chat_strip()
-
-    def scan_chat(self, region):
-        """Скриншот зоны сообщений -> события о деньгах. None = экран не менялся."""
-        image, sig = grab_region_gray(region)
-        if image is None:
-            return None
-        if not frames_differ(getattr(self, "chat_sig", None), sig):
-            return None
-        self.chat_sig = sig
-        path = Path(tempfile.gettempdir()) / "majestic_kassa_chat.png"
-        try:
-            save_ocr_image(image, path)
-        except OSError:
-            return None
-        return parse_chat_lines(ocr_lines(path))
-
-    def _ocr_worker(self, cash_region, bank_region, swap, learn, chat_region, gen,
-                    auto_flags, avoid=None):
-        try:
-            if time.time() - self.chat_last_scan >= 4:
-                self.chat_last_scan = time.time()
-                events = self.scan_chat(chat_region)
-                if events is not None:
-                    self.ocr_q.put(("chat", events, "", gen))
-            if learn:
-                cash, bank, cash_box, bank_box = self.detect_screen_money(swap, avoid)
-                result = {"cash": None, "bank": None, "boxes": {}}
-                if not cash_region and cash_box:
-                    result["cash"] = cash
-                    result["boxes"]["cash"] = cash_box
-                if not bank_region and bank_box:
-                    result["bank"] = bank
-                    result["boxes"]["bank"] = bank_box
-                self.ocr_q.put(("auto", result, "", gen))
-            modal_checked = False
-            for acc, region in (("cash", cash_region), ("bank", bank_region)):
-                if not region:
-                    continue
-                region = expand_region(region)
-                # Ручная область под видимым оверлеем: его текст читать нельзя,
-                # а ошибкой это не считаем — пользователь просто подвинет оверлей.
-                if avoid and rects_overlap(region, avoid):
-                    continue
-                image, sig = grab_region_gray(region)
-                if image is None:
-                    continue
-                if not frames_differ(self.ocr_hash.get(acc), sig):
-                    continue
-                time.sleep(0.4)  # дать анимации цифр остановиться
-                image, sig = grab_region_gray(region)
-                if image is None:
-                    continue
-                if not frames_differ(self.ocr_hash.get(acc), sig):
-                    continue
-                path = Path(tempfile.gettempdir()) / f"majestic_kassa_{acc}.png"
-                try:
-                    save_ocr_image(image, path)
-                except OSError:
-                    continue
-                value = money_from_text(ocr_file(path))
-                if value is not None:
-                    if not modal_checked:
-                        self._check_purchase_modal(avoid)
-                        modal_checked = True
-                    ready_frame = (self.kassa.get_setting(
-                        f"ocr_ready_{acc}", "0") == "1")
-                    if (ready_frame
-                            and int(value) != int(self.kassa.balance(acc))
-                            and not self.pending_lot and not self.lot_busy
-                            and time.time() >= getattr(
-                                self, "_balance_ignore_until", 0.0)):
-                        # Изменение баланса без клика оплаты: строго 3
-                        # одинаковых кадра подряд с шагом 0.45 с.
-                        confirmed = self._confirm_balance_frames(
-                            acc, value, region, path)
-                        if confirmed is None:
-                            self._bal_unconfirmed[acc] = True
-                            self.ocr_hash[acc] = None
-                            continue
-                        value = confirmed
-                        self._bal_confirmed.add(acc)
-                    self.ocr_hash[acc] = sig
-                    self.ocr_fail[acc] = 0
-                    self.ocr_warn.pop(acc, None)
-                    self.ocr_q.put((acc, value, "", gen))
-                else:
-                    # Три пустых чтения подряд: число не распознаётся.
-                    self.ocr_fail[acc] = self.ocr_fail.get(acc, 0) + 1
-                    if self.ocr_fail[acc] >= 3:
-                        self.ocr_fail[acc] = 0
-                        self.ocr_hash[acc] = sig
-                        self.ocr_q.put(("heal", acc, bool(auto_flags.get(acc, True)),
-                                        gen))
-        finally:
-            self.ocr_busy = False
-
-    def test_auto(self):
-        swap = self.swap_money()
-        chat = self.chat_area()
-        gen = self.ocr_gen
-        avoid = self.overlay.rect()
-        regions = {a: parse_region(self.kassa.get_setting(f"ocr_{a}", ""))
-                   for a in ("cash", "bank")}
-        manual = {a: bool(regions[a]) for a in regions}
-
-        def run():
-            self.chat_hash = None
-            self.chat_sig = None
-            self.test_q.put(("chat", self.scan_chat(chat) or [], "", gen))
-            cash, bank, cash_box, bank_box = self.detect_screen_money(swap, avoid)
-            values = {"cash": cash, "bank": bank}
-            # Сохранённые области читаем крупным OCR: он точнее видит длинные суммы,
-            # чем общий скриншот угла экрана.
-            for acc in ("cash", "bank"):
-                if regions[acc]:
-                    exact = self._read_region_value(regions[acc], acc, avoid)
-                    if exact is not None:
-                        values[acc] = exact
-            boxes = {}
-            if cash is not None and cash_box and not manual["cash"]:
-                boxes["cash"] = cash_box
-            if bank is not None and bank_box and not manual["bank"]:
-                boxes["bank"] = bank_box
-            self.test_q.put(("auto", (values["cash"], values["bank"]), boxes, gen))
-
-        threading.Thread(target=run, daemon=True).start()
-
-    # --- предпросмотр зон и мастер калибровки ---
-    def show_zone_preview(self, seconds=6):
-        old = getattr(self, "_zone_preview", None)
-        if old is not None:
-            try:
-                old.close()
-            except Exception:
-                pass
-        preview = ZonePreview(self)
-        self._zone_preview = preview
-        preview.show(seconds)
-        return preview
-
-    def open_calibration_wizard(self):
-        wiz = getattr(self, "cal_wizard", None)
-        if wiz is not None:
-            try:
-                wiz.win.lift()
-                wiz.win.focus_force()
-                return wiz
-            except tk.TclError:
-                self.cal_wizard = None
-        wiz = CalibrationWizard(self)
-        self.cal_wizard = wiz
-        return wiz
-
-    def wizard_scan_money(self):
-        """Шаг 1 мастера: фоновый OCR левого нижнего угла -> test_q cal_money."""
-        gen = self.ocr_gen
-        swap = self.swap_money()
-        try:
-            avoid = self.overlay.rect()
-        except Exception:
-            avoid = None
-
-        def run():
-            try:
-                cash, bank, cash_box, bank_box = self.detect_screen_money(
-                    swap, avoid)
-                boxes = {}
-                if cash is not None and cash_box:
-                    boxes["cash"] = cash_box
-                if bank is not None and bank_box:
-                    boxes["bank"] = bank_box
-                self.test_q.put(("cal_money", (cash, bank), boxes, gen))
-            except Exception as exc:
-                self.test_q.put(("cal_money", (None, None), str(exc), gen))
-
-        threading.Thread(target=run, daemon=True).start()
-
-    def wizard_scan_zones(self):
-        """Шаг 2 мастера: тот же OCR полного экрана, что у автонастройки зон."""
-        if self.zone_auto_busy:
-            return
-        self.zone_auto_busy = True
-        gen = self.ocr_gen
-        threading.Thread(target=self._zone_autocal_worker,
-                         args=(gen, "cal_zones"), daemon=True).start()
-
-    def wizard_check_balance(self, before=None):
-        """Шаг 3 мастера: снимок баланса сейчас -> test_q cal_check."""
-        gen = self.ocr_gen
-        swap = self.swap_money()
-        before = before or {}
-        avoid = self._event_avoid
-
-        def run():
-            try:
-                cash, bank, _cb, _bb = self.detect_screen_money(swap, avoid)
-                self.test_q.put(("cal_check", (cash, bank), before, gen))
-            except Exception as exc:
-                self.test_q.put(("cal_check", (None, None), str(exc), gen))
-
-        threading.Thread(target=run, daemon=True).start()
-
-    def _read_region_value(self, region, acc, avoid=None):
-        region = expand_region(region)
-        if avoid and rects_overlap(region, avoid):
-            return None
-        image = capture_region(region)
-        if image is None:
-            return None
-        path = Path(tempfile.gettempdir()) / f"majestic_kassa_exact_{acc}.png"
-        try:
-            save_ocr_image(image, path)
-        except OSError:
-            return None
-        return money_from_text(ocr_file(path))
-
-    def test_region(self, acc):
-        region = parse_region(self.kassa.get_setting(f"ocr_{acc}", ""))
-        gen = self.ocr_gen
-        avoid = self.overlay.rect()
-
-        def run():
-            if acc == "chat":
-                self.chat_hash = None
-                self.chat_sig = None
-                self.test_q.put(("chat",
-                                 self.scan_chat(region or chat_strip()) or [], "", gen))
-                return
-            if not region:
-                self.test_q.put((acc, None, "область не выбрана", gen))
-                return
-            region2 = expand_region(region)
-            if avoid and rects_overlap(region2, avoid):
-                self.test_q.put((acc, None,
-                                 "область перекрыта оверлеем — подвинь его", gen))
-                return
-            image = capture_region(region2)
-            if image is None:
-                self.test_q.put((acc, None, "не удалось сделать скриншот", gen))
-                return
-            path = Path(tempfile.gettempdir()) / f"majestic_kassa_test_{acc}.png"
-            save_ocr_image(image, path)
-            text = ocr_file(path)
-            self.test_q.put((acc, money_from_text(text), text, gen))
-
-        threading.Thread(target=run, daemon=True).start()
-
-    def test_purchase_parse(self):
-        """Тест парсера окна «Покупка товара» без записи в историю/БД."""
-        if getattr(self, "purchase_test_busy", False):
-            return
-        self.purchase_test_busy = True
-        region = (self._lot_card
-                  or parse_region(self.kassa.get_setting("lot_card", ""))
-                  or default_purchase_card_region())
-        gen = self.ocr_gen
-        threading.Thread(target=self._purchase_test_worker,
-                         args=(region, gen), daemon=True).start()
-
-    def _purchase_test_worker(self, region, gen):
-        _load_pil()
-        try:
-            image = capture_region(region)
-            if image is None:
-                self.test_q.put(("purchase_test", None,
-                                 "не удалось сделать скриншот", gen))
-                return
-            if max(image.size) <= 1100:
-                image = image.resize((image.width * 2, image.height * 2),
-                                     Image.LANCZOS)
-            path = (Path(tempfile.gettempdir())
-                    / "majestic_kassa_purchase_test.png")
-            image.save(path)
-            lines = ocr_lines(path)
-            raw = "\n".join(str(line.get("text", "")) for line in lines
-                            if isinstance(line, dict) and line.get("text"))
-            parsed = parse_purchase_modal(lines) or parse_lot_card(lines)
-            data = {"raw": raw or "—", "name": "", "quantity": None,
-                    "total_price": None, "unit_price": None,
-                    "payment": "", "category": "", "seller": ""}
-            if parsed:
-                server = config_get("default_server_id", "RU1")
-                if server not in MARKET_SERVER_LABEL:
-                    server = "RU1"
-                res = self.kassa.resolve_purchase_bg(parsed["name"], server)
-                matched = res.get("score", 0) > 0
-                data.update({
-                    "name": res["name"] if matched else parsed["name"],
-                    "quantity": int(parsed["quantity"]),
-                    "total_price": int(parsed["total_price"]),
-                    "unit_price": int(parsed["unit_price"]),
-                    "seller": parsed.get("seller", ""),
-                    "category": (res["category"] if matched else
-                                 (self._menu_fallback_category()
-                                  or "Маркетплейс")),
-                    "payment": parsed.get("payment") or
-                    "в тесте не выбран (при клике: левая половина — "
-                    "Наличные, правая — Банк)",
-                })
-            self.test_q.put(("purchase_test", data, "", gen))
-        except Exception as exc:
-            self.test_q.put(("purchase_test", None,
-                             str(exc) or "ошибка распознавания", gen))
-        finally:
-            self.purchase_test_busy = False
-
-    def auto_calibrate_zones(self):
-        """Захват полного экрана и автоопределение зон по OCR-боксам."""
-        if not self.zone_auto_busy:
-            self.zone_auto_busy = True
-        gen = self.ocr_gen
-        threading.Thread(target=self._zone_autocal_worker,
-                         args=(gen,), daemon=True).start()
-
-    def _zone_autocal_worker(self, gen, kind="zone_autocal"):
-        try:
-            try:
-                sw = int(USER32.GetSystemMetrics(0))
-                sh = int(USER32.GetSystemMetrics(1))
-            except Exception:
-                sw, sh = 1920, 1080
-            if sw <= 0 or sh <= 0:
-                sw, sh = 1920, 1080
-            image = capture_region((0, 0, sw, sh))
-            if image is None:
-                self.test_q.put((kind, None,
-                                 "не удалось сделать скриншот экрана", gen))
-                return
-            _load_pil()
-            # 2x апскейл + контраст: тонкий серый шрифт окна «Покупка товара»
-            # и кнопок «Оплатить ...» распознаётся точнее.
-            try:
-                from PIL import ImageEnhance
-                ocr_image = image.resize((image.width * 2, image.height * 2),
-                                         Image.Resampling.LANCZOS)
-                ocr_image = ImageEnhance.Contrast(ocr_image).enhance(1.35)
-            except Exception:
-                ocr_image = image
-            lines = _winocr_lines(ocr_image.convert("RGB"))
-            if lines is None:
-                path = (Path(tempfile.gettempdir())
-                        / "majestic_kassa_zone_autocal.png")
-                ocr_image.save(path)
-                lines = _fallback_lines(path)
-            for line in lines:
-                if isinstance(line, dict):
-                    line["text"] = str(line.get("text", "")).lower()
-            iw, ih = ocr_image.size
-            if iw and ih and (iw != sw or ih != sh):
-                sx, sy = sw / float(iw), sh / float(ih)
-                for line in lines:
-                    if not isinstance(line, dict):
-                        continue
-                    for key, factor in (("x", sx), ("y", sy),
-                                        ("w", sx), ("h", sy)):
-                        try:
-                            line[key] = int(round(
-                                float(line.get(key, 0) or 0) * factor))
-                        except (TypeError, ValueError):
-                            line[key] = 0
-            result = calculate_auto_zones(lines, sw, sh)
-            self.test_q.put((kind, result, "", gen))
-        except Exception as exc:
-            self.test_q.put((kind, None,
-                             str(exc) or "ошибка автонастройки зон", gen))
-        finally:
-            self.zone_auto_busy = False
-
-    def _apply_auto_zones(self, result, error=""):
-        if not error and result:
-            for key in ("lot_card", "lot_zone", "lot_balance"):
-                region = result.get(key)
-                if region:
-                    self.kassa.set_setting(key, ",".join(map(str, region)))
-            self._sync_click_watcher()
-            self.main._update_lot_labels()
-        self.main.show_auto_zones_report(result, error)
-
     def quit(self):
         global MUTEX_HANDLE
-        try:
-            self._event_stop.set()
-        except Exception:
-            pass
-        try:
-            self._flush_pending_balance_change(force=True)
-            self._save_online_activity(force=True)
-        except Exception:
-            pass
-        try:
-            self._stop_lot_click_watcher()
-        except Exception:
-            pass
         if self.tray is not None:
             self.tray.stop()
         try:
@@ -18246,273 +14862,30 @@ def selftest():
         assert k.balance("bank") == 5000
         assert k.ops() == []
 
-        # автозачёт: первое чтение = точка отсчёта, потом операция
-        k.set_setting("ocr_ready_cash", "0")
-        assert k.auto_sync("cash", 1000) is None
-        assert k.balance("cash") == 1000
-        assert k.ops() == []
-        k.auto_sync("cash", 1500)
-        assert k.balance("cash") == 1500
-        assert k.ops()[0]["source"] == "auto" and k.ops()[0]["amount"] == 500
-
-        # ручная запись объяснила разницу — автозачёт не плодит операцию
-        k.add("in", 200, "cash", "Продажа", "Курьер")
-        assert k.balance("cash") == 1700
-        k.auto_sync("cash", 1500)
-        assert k.balance("cash") == 1500
-        assert len(k.ops()) == 2, len(k.ops())
-
-        # «Проверить сейчас» выравнивает баланс, но не пишет операцию
-        k.reconcile("cash", 2300)
-        assert k.balance("cash") == 2300
-        assert k.get_setting("ocr_ready_cash", "0") == "1"
-        k.reconcile("cash", 1500)
-        assert k.balance("cash") == 1500 and len(k.ops()) == 2, len(k.ops())
-
         if len(k.daily(14)) != 14:
             raise AssertionError("daily")
         inc, exp, cnt = k.today_stats()
-        assert (inc, exp, cnt) == (700, 0, 2), (inc, exp, cnt)
+        assert (inc, exp, cnt) == (0, 0, 0), (inc, exp, cnt)
+        assert k.by_category() == ([], [])
+
+        # учёт только ручной: категория и правила работают без экранного чтения
+        k.add("in", 700, "cash", "Авто", "Курьер")
+        inc, exp, cnt = k.today_stats()
+        assert (inc, exp, cnt) == (700, 0, 1), (inc, exp, cnt)
         assert k.by_category()[0][0][0] == "Авто"
         assert k.rules()[0]["pattern"] == "sultan"
 
-        # сообщения игры: причина и сумма для изменения баланса
-        income = parse_money_event("[12:00] Вы получили $5 000")
-        assert income and income["kind"] == "in" and income["amount"] == 5000
-        expense = parse_money_event("Оплачен штраф $1 200")
-        assert expense and expense["kind"] == "out" and expense["amount"] == 1200
-        assert expense["category"] == "Штраф"
-        assert parse_money_event("Вася: продал машину за $50 000") is None
-        assert parse_money_event("Цена $500") is None
-        purchases = parse_purchase_lines([
-            {"text": "История покупок", "x": 0, "y": 0, "w": 200, "h": 20},
-            {"text": "Sultan RS", "x": 10, "y": 60, "w": 150, "h": 16},
-            {"text": "1 250 000 $", "x": 400, "y": 60, "w": 100, "h": 16},
-            {"text": "14.12.2026 18:30", "x": 10, "y": 100, "w": 120, "h": 16}])
-        assert purchases == [{"item": "Sultan RS", "amount": 1250000}], purchases
-        # сетка «История сделок»: покупки берём, продажи и аренду пропускаем
-        grid = parse_purchase_lines([
-            {"text": "Жерех", "x": 329, "y": 317, "w": 49, "h": 13},
-            {"text": "Предметы", "x": 329, "y": 340, "w": 62, "h": 11},
-            {"text": "Покупка", "x": 536, "y": 271, "w": 50, "h": 12},
-            {"text": "$625", "x": 329, "y": 365, "w": 42, "h": 14},
-            {"text": "17.12.2026", "x": 518, "y": 366, "w": 62, "h": 10},
-            {"text": "Ацетон", "x": 647, "y": 317, "w": 53, "h": 13},
-            {"text": "Покупатель Alex #1", "x": 647, "y": 340, "w": 150, "h": 11},
-            {"text": "Продажа", "x": 849, "y": 271, "w": 55, "h": 12},
-            {"text": "$9 700", "x": 647, "y": 365, "w": 56, "h": 14},
-            {"text": "17.12.2026", "x": 835, "y": 366, "w": 62, "h": 10}])
-        assert grid == [{"item": "Жерех", "amount": 625,
-                         "date": "2026-12-17"}], grid
-        bought = parse_money_event("Вы купили Жерех за $625")
-        assert bought and bought["kind"] == "out" and bought["amount"] == 625
-        assert bought["category"] == "Покупка", bought
-        assert bought["item"] == "Жерех", bought
-        market = parse_money_event("Маркетплейс: Вы купили Жерех за $625")
-        assert market["item"] == "Жерех" and market["category"] == "Маркетплейс"
-        bought2 = parse_money_event("Маркетплейс: Вы купили 2 шт. Жерех за $1 250")
-        assert (bought2["kind"], bought2["amount"], bought2["item"],
-                bought2["category"]) == ("out", 1250, "Жерех ×2", "Маркетплейс"), bought2
-        sold2 = parse_money_event("Вы продали Жерех x3 за $1 875")
-        assert (sold2["kind"], sold2["amount"], sold2["item"],
-                sold2["category"]) == ("in", 1875, "Жерех ×3", "Продажа"), sold2
-        sold_m = parse_money_event("Маркетплейс: продан предмет «Ацетон» (x2) за 500$")
-        assert (sold_m["kind"], sold_m["item"], sold_m["category"]) == (
-            "in", "Ацетон ×2", "Маркетплейс"), sold_m
-        parens = parse_money_event("Вы приобрели предмет «Куртка (зимняя)» за $2 000")
-        assert (parens["kind"], parens["item"]) == ("out", "Куртка (зимняя)"), parens
-        assert parse_money_event("Вы купили BMW X5 за $50 000")["item"] == "BMW X5"
-        assert parse_money_event("Вы купили BMW x5 за $50 000")["item"] == "BMW x5"
-        qty_word = parse_money_event("Куплен предмет «Жерех» в количестве 3 за 1.875$")
-        assert (qty_word["kind"], qty_word["amount"], qty_word["item"]) == (
-            "out", 1875, "Жерех ×3"), qty_word
-        sold_x = parse_money_event("Вы продали Жерех 2x за 1,250$")
-        assert (sold_x["kind"], sold_x["amount"], sold_x["item"]) == (
-            "in", 1250, "Жерех ×2"), sold_x
-        wrapped = parse_chat_lines([
-            {"text": "Вы купили Жерех x2", "x": 0, "y": 0, "w": 100, "h": 10},
-            {"text": "за $1 250", "x": 0, "y": 12, "w": 80, "h": 10}])
-        assert len(wrapped) == 1 and wrapped[0]["item"] == "Жерех ×2", wrapped
-        assert parse_purchase_lines([
-            {"text": "Жерех x2", "x": 329, "y": 317, "w": 49, "h": 13},
-            {"text": "Предметы", "x": 329, "y": 340, "w": 62, "h": 11},
-            {"text": "Покупка", "x": 536, "y": 271, "w": 50, "h": 12},
-            {"text": "$1 250", "x": 329, "y": 365, "w": 42, "h": 14},
-            {"text": "17.12.2026", "x": 518, "y": 366, "w": 62, "h": 10}]) == [
-            {"item": "Жерех ×2", "amount": 1250, "date": "2026-12-17"}]
-        lot = parse_lot_card([
-            {"text": "Купить", "x": 0, "y": 0, "w": 40, "h": 10},
-            {"text": "Жерех", "x": 0, "y": 20, "w": 80, "h": 14},
-            {"text": "x10", "x": 100, "y": 20, "w": 30, "h": 14},
-            {"text": "Итого: 6 250 $", "x": 0, "y": 40, "w": 120, "h": 14}])
-        assert lot == {"name": "Жерех", "quantity": 10,
-                       "total_price": 6250, "unit_price": 625}, lot
-        lot2 = parse_lot_card([
-            {"text": "BMW X5", "x": 0, "y": 10, "w": 80, "h": 14},
-            {"text": "10 шт", "x": 0, "y": 30, "w": 40, "h": 12},
-            {"text": "Цена: 50 000 $", "x": 0, "y": 50, "w": 120, "h": 14}])
-        assert lot2 == {"name": "BMW X5", "quantity": 10,
-                        "total_price": 50000, "unit_price": 5000}, lot2
-        lot3 = parse_lot_card([
-            {"text": "Ацетон", "x": 0, "y": 10, "w": 80, "h": 14},
-            {"text": "$625", "x": 0, "y": 40, "w": 60, "h": 14}])
-        assert lot3 == {"name": "Ацетон", "quantity": 1,
-                        "total_price": 625, "unit_price": 625}, lot3
-        modal_text = ("Покупка товара\nНазвание товара:\nОпарыши\n"
-                      "Продавец: Vitalya Scytche #278799\n"
-                      "Состояние: 0% Доступно кол-во: 2 827 шт. "
-                      "Цена за 1 шт: $1\n"
-                      "Количество Стоимость\n1 шт. $1\n"
-                      "Оплатить наличными Оплатить картой")
-        parsed_modal = parse_purchase_modal(modal_text)
-        assert parsed_modal["name"] == "Опарыши", parsed_modal
-        assert parsed_modal["quantity"] == 1, parsed_modal
-        assert parsed_modal["total_price"] == 1, parsed_modal
-        assert parsed_modal["unit_price"] == 1, parsed_modal
-        assert parsed_modal["seller"].startswith("Vitalya"), parsed_modal
-        assert parse_lot_card(modal_text) == {
-            "name": "Опарыши", "quantity": 1, "total_price": 1,
-            "unit_price": 1}, parse_lot_card(modal_text)
-        modal_lines = [
-            {"text": "Покупка товара", "x": 10, "y": 10, "w": 100, "h": 20},
-            {"text": "Название товара:", "x": 10, "y": 40, "w": 100, "h": 20},
-            {"text": "Опарыши", "x": 10, "y": 70, "w": 80, "h": 20},
-            {"text": "Продавец: Vitalya Scytche #278799", "x": 10, "y": 100,
-             "w": 180, "h": 20},
-            {"text": "Состояние: 0% Доступно кол-во: 2 827 шт. "
-                     "Цена за 1 шт: $1", "x": 10, "y": 130, "w": 300, "h": 20},
-            {"text": "Количество", "x": 10, "y": 170, "w": 80, "h": 20},
-            {"text": "Стоимость", "x": 120, "y": 170, "w": 70, "h": 20},
-            {"text": "3 шт.", "x": 10, "y": 200, "w": 50, "h": 20},
-            {"text": "$7", "x": 120, "y": 200, "w": 30, "h": 20},
-            {"text": "Оплатить наличными", "x": 10, "y": 260, "w": 100,
-             "h": 20},
-        ]
-        parsed_qty3 = parse_purchase_modal(modal_lines)
-        assert (parsed_qty3["quantity"], parsed_qty3["total_price"]) == (3, 7), \
-            parsed_qty3
-        assert parse_lot_card(modal_lines)["quantity"] == 3
-        merged = parse_purchase_modal(
-            "Покупка товара\nНазвание товара: Опарыши\n"
-            "Доступно кол-во: 2 827 шт. Цена за 1 шт: $5\n"
-            "Количество Стоимость\n2 шт. $10 Оплатить наличными Оплатить картой")
-        assert (merged["name"], merged["quantity"], merged["total_price"],
-                merged["unit_price"]) == ("Опарыши", 2, 10, 5), merged
-        assert parse_purchase_modal("просто текст") is None
-        assert menu_category_label("Одежда и аксессуары") == "Одежда"
-        assert menu_category_label("Транспорт") == "Транспорт"
-        hit_wiki = resolve_purchase(
-            "Платье вечернее", [],
-            {"Платье вечернее": ("https://cdn/x.png", CLOTHES_CATEGORY)})
-        assert hit_wiki["category"] == CLOTHES_CATEGORY, hit_wiki
         if parse_hex_color is not None:
             from color_picker import hex_to_rgb, rgb_to_hex, rgb_to_hsv, hsv_to_rgb
             assert parse_hex_color("#e11d48") == "#E11D48"
             assert hex_to_rgb("#E11D48") == (225, 29, 72)
             assert rgb_to_hex(*hsv_to_rgb(*rgb_to_hsv(225, 29, 72))) == "#E11D48"
             assert rgb_to_hex(*hsv_to_rgb(0.0, 0.0, 0.0)) == "#000000"
-            # относительные зоны окна «Покупка товара» и баланса справа сверху
-            assert relative_region(PURCHASE_MODAL_REL, 1920, 1080) == (
-                650, 245, 620, 490)
-            assert relative_region(PURCHASE_BTN_REL, 1920, 1080) == (
-                680, 645, 560, 60)
-            assert relative_region(PURCHASE_MODAL_REL, 2560, 1080) == (
-                970, 245, 620, 490)
-            assert relative_region(PURCHASE_MODAL_REL, 3440, 1440) == (
-                1307, 327, 827, 653)
-            assert relative_region(PURCHASE_MODAL_REL, 1280, 1024)[0] == 433
-            bx, by, bw, bh = PURCHASE_BALANCE_REL
-            assert (bx, round(bx + bw, 2), by, round(by + bh, 3)) == (
-                0.80, 0.88, 0.015, 0.065), PURCHASE_BALANCE_REL
-            assert all(v > 0 for v in default_purchase_card_region())
-            assert all(v > 0 for v in default_purchase_buttons_region())
-        auto_lines = [
-            {"text": "Покупка товара", "x": 700, "y": 170,
-             "w": 220, "h": 30},
-            {"text": "Название товара:", "x": 690, "y": 220,
-             "w": 200, "h": 22},
-            {"text": "$9 999", "x": 850, "y": 400, "w": 90, "h": 20},
-            {"text": "Оплатить наличными", "x": 650, "y": 650,
-             "w": 240, "h": 34},
-            {"text": "Оплатить картой", "x": 1000, "y": 650,
-             "w": 190, "h": 34},
-            {"text": "$1 472 899", "x": 1560, "y": 40,
-             "w": 180, "h": 28},
-        ]
-        auto = calculate_auto_zones(auto_lines, 1920, 1080)
-        assert auto["lot_zone"] == (680, 645, 560, 60), auto
-        assert auto["lot_card"] == (650, 245, 620, 490), auto
-        assert auto["lot_balance"] == (1550, 30, 200, 48), auto
-        assert (auto["found_title"] and auto["found_buttons"]
-                and auto["found_balance"])
-        assert calculate_auto_zones(
-            [{"text": "$500", "x": 2500, "y": 20, "w": 100, "h": 30}],
-            3440, 1440)["lot_balance"] is not None
-        split_zones = calculate_auto_zones([
-            {"text": "Оплатить", "x": 650, "y": 650, "w": 100, "h": 30},
-            {"text": "наличными", "x": 760, "y": 650, "w": 120, "h": 30},
-            {"text": "Оплатить", "x": 1000, "y": 650, "w": 100, "h": 30},
-            {"text": "картой", "x": 1110, "y": 650, "w": 80, "h": 30}],
-            1920, 1080)
-        assert split_zones["lot_zone"] == (680, 645, 560, 60), split_zones
-        assert split_zones["lot_card"] == (650, 245, 620, 490), split_zones
-        assert calculate_auto_zones([
-            {"text": "Покупка", "x": 700, "y": 170, "w": 100, "h": 30},
-            {"text": "товара", "x": 810, "y": 170, "w": 90, "h": 30}],
-            1920, 1080)["found_title"]
-        hit = resolve_purchase("Жерих", [("Жерех", "items", 625)])
-        assert (hit["name"], hit["category"], hit["avg"]) == (
-            "Жерех", "Предметы", 625), hit
-        assert resolve_purchase(
-            "Жерех", [("Жерех", "warehouses", 100)])["category"] == "Склады и офисы"
-        assert parse_money_event("Зарплата за работу: $500")["category"] == "Зарплата"
-        k.chat_events = [{"kind": "in", "amount": 300, "category": "Зарплата",
-                          "item": "Зарплата за час", "ts": datetime.now(),
-                          "used": False}]
-        k.auto_sync("cash", 1800)
-        last = k.last_op()
-        assert last["amount"] == 300 and last["category"] == "Зарплата", last
-        assert last["account"] == "cash" and k.balance("cash") == 1800
-        assert k.chat_events[0]["used"]
-
         path = k.export_csv()
         text = path.read_text(encoding="utf-8-sig")
-        assert "Авто" in text and "авто" in text and "вручную" in text
+        assert "Авто" in text and "вручную" in text
         path.unlink()
 
-        assert parse_money("1 250 000 ₽") == 1250000
-        assert parse_money("нет цифр") is None
-        assert parse_region("10,20,100,40") == (10, 20, 100, 40)
-        assert parse_region("мусор") is None
-        # высокий монитор режется на куски не выше основного экрана
-        parts = split_rect((0, -836, 1080, 1920), 1920, 1080)
-        assert len(parts) == 2 and sum(p[2] * p[3] for p in parts) == 1080 * 1920
-        assert all(p[2] <= 1920 and p[3] <= 1080 for p in parts), parts
-        assert split_rect((0, 0, 1920, 1080), 1920, 1080) == [(0, 0, 1920, 1080)]
-
-        # авто-режим: две строки HUD -> нал и банк, swap меняет местами
-        lines = [{"text": "12:45", "x": 5, "y": 10, "w": 40, "h": 12},
-                 {"text": "чат: продал за $999 999", "x": 5, "y": 60, "w": 220, "h": 14},
-                 {"text": "$45 353", "x": 6, "y": 300, "w": 90, "h": 18},
-                 {"text": "$1 472 899", "x": 6, "y": 325, "w": 120, "h": 18},
-                 {"text": "Получено $5 000", "x": 7, "y": 350, "w": 150, "h": 16}]
-        cash, bank, cash_box, bank_box = detect_money(lines, 100, 200)
-        assert (cash, bank) == (45353, 1472899), (cash, bank)
-        assert cash_box["y"] == 500 and bank_box["y"] == 525
-        cash, bank, _, _ = detect_money(lines, 100, 200, swap=True)
-        assert (cash, bank) == (1472899, 45353), (cash, bank)
-        # цифры под оверлеем не считаются балансом игры
-        ov = [{"text": "788 374 $", "x": 59, "y": 10, "w": 141, "h": 28},
-              {"text": "$1 969 637", "x": 459, "y": 1045, "w": 98, "h": 16}]
-        assert detect_money(ov, 0, 0)[:2] == (788374, 1969637)
-        cash, bank, _, _ = detect_money(ov, 0, 0, avoid=(24, 0, 300, 80))
-        assert (cash, bank) == (1969637, None), (cash, bank)
-        assert rects_overlap((0, 0, 10, 10), (5, 5, 10, 10))
-        assert not rects_overlap((0, 0, 10, 10), (10, 0, 10, 10))
-        assert money_from_text("$45 353\n$1 472 899") == 1472899
-        assert money_from_text("ерунда") is None
-        strip = auto_strip()
-        assert len(strip) == 4 and strip[2] > 0 and strip[3] > 0
         # онлайн: отрезок через полночь режется по дням, открытый идёт до «сейчас»
         rows = [{"started_at": "2026-12-17 23:30:00",
                  "ended_at": "2026-12-18 01:15:00"},
@@ -18530,48 +14903,6 @@ def selftest():
         k.db.commit()
         k.discard_stale_open()
         assert k.current_online() is None and k.current_session() is None
-
-        # импорт после автозачёта уточняет авто-расход, а не плодит дубль
-        p2 = Path(tempfile.gettempdir()) / "kassa_selftest_import.db"
-        for f in (p2, Path(str(p2) + "-wal"), Path(str(p2) + "-shm")):
-            f.unlink(missing_ok=True)
-        k2 = Kassa(p2)
-        try:
-            k2.set_balance("bank", 10000)
-            k2.set_setting("ocr_ready_bank", "1")
-            k2.auto_sync("bank", 9375)
-            assert k2.ops()[0]["category"] == "Авто" and k2.ops()[0]["source"] == "auto"
-            today = datetime.now().date().isoformat()
-            n = k2.import_purchases(
-                [{"item": "Жерех", "amount": 625, "date": today}], "bank")
-            assert n == 1 and len(k2.ops()) == 1, list(k2.ops())
-            assert k2.balance("bank") == 9375
-            op = k2.ops()[0]
-            assert (op["category"], op["item"], op["source"]) == (
-                "Маркетплейс", "Жерех", "import"), dict(op)
-            fresh, skipped = k2.split_import(
-                [{"item": "Жерех", "amount": 625, "date": today}])
-            assert not fresh and skipped == 1
-            # опечатка OCR того же товара тем же числом — тоже дубль
-            fresh, skipped = k2.split_import(
-                [{"item": "Жерих", "amount": 625, "date": today}])
-            assert not fresh and skipped == 1, (fresh, skipped)
-            # та же покупка, но в другой день — не дубль
-            other_day = (datetime.now().date() - timedelta(days=1)).isoformat()
-            fresh, skipped = k2.split_import(
-                [{"item": "Жерех", "amount": 625, "date": other_day}])
-            assert len(fresh) == 1 and skipped == 0, (fresh, skipped)
-            k2.import_purchases(
-                [{"item": "Лейка", "amount": 3000, "date": today}], "bank")
-            assert k2.balance("bank") == 9375 and len(k2.ops()) == 2
-            fresh, skipped = k2.split_import(
-                [{"item": "Лейка", "amount": 3000, "date": today},
-                 {"item": "Лейка ×2", "amount": 3000, "date": today}])
-            assert len(fresh) == 1 and skipped == 1, (fresh, skipped)
-        finally:
-            k2.close()
-            for f in (p2, Path(str(p2) + "-wal"), Path(str(p2) + "-shm")):
-                f.unlink(missing_ok=True)
 
         # маркетплейс: кэш цен, свежесть, поиск, сравнение и вердикт покупки
         assert k.db.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
@@ -18656,7 +14987,7 @@ def selftest():
         assert all(item["row"]["account"] == "cash"
                    for item in k.ops_page(account="cash")["rows"])
         cats = k.ops_page()["categories"]
-        assert "Покупка" in cats and "Продажа" in cats, cats
+        assert "Покупка" in cats and "Авто" in cats, cats
         # фото-каталог Wiki: сохранение и поиск по названию без учёта регистра
         wiki_saved = k.wiki_images_save_bg(
             {"Жерех": "https://cdn.example/zherekh.webp", "": "https://x/y.png"})
@@ -19075,39 +15406,32 @@ def selftest():
         assert _http_error_detail(b"<html>cloudflare</html>") == "блокировка Cloudflare"
         assert clean_api_key(' "abc" ') == "abc"
         assert _normalize_config({"majestic_api_key": " 'qz' "})["majestic_api_key"] == "qz"
+        # 403 от API (JSON) — обычный ответ, а не блокировка Cloudflare
+        def _raise403(body):
+            raise urllib.error.HTTPError("u", 403, "no", {}, body)
+
+        try:
+            urllib.request.urlopen = lambda *_a, **_kw: _raise403(
+                io.BytesIO(b'{"errorDescription":"Forbidden"}'))
+            code, body = _market_request("https://api.example/x", {}, 45)
+            assert code == 403 and b"Forbidden" in body, (code, body)
+            # HTML-заглушка Cloudflare без curl_cffi возвращает исходный 403
+            globals()["_cffi_session"] = lambda: None
+            urllib.request.urlopen = lambda *_a, **_kw: _raise403(
+                io.BytesIO(b"<html>Just a moment...</html>"))
+            code, body = _market_request("https://api.example/x", {}, 45)
+            assert code == 403 and b"Just a moment" in body, (code, body)
+        finally:
+            urllib.request.urlopen = old_open
+            globals()["_cffi_session"] = old_cffi
+        # ленивый сетевой слой кеша фото работает через urllib без curl_cffi
+        _load_image_cache()
+        from image_cache import _http_session as _probe_session
+        _probe_session().close()
         # лимит запросов: после запроса до следующего ждём почти 13.5 с
         globals()["_market_last"] = time.monotonic() - 1.0
         assert 11.0 < market_wait_seconds() <= 12.6, market_wait_seconds()
         globals()["_market_last"] = 0.0
-        # резервный поллинг: по умолчанию включён, если настройка не задана
-        assert balance_poll_enabled(k) is True
-        assert k.get_setting("balance_poll_on") is None
-        assert abs(balance_poll_interval(k) - 1.8) < 1e-6
-        k.set_setting("balance_poll_on", "0")
-        assert balance_poll_enabled(k) is False
-        k.set_setting("balance_poll_ms", "900")
-        assert abs(balance_poll_interval(k) - 0.9) < 1e-6
-        k.set_setting("balance_poll_ms", "плохо")
-        assert abs(balance_poll_interval(k) - 1.8) < 1e-6
-        k.set_setting("balance_poll_on", "")
-        k.set_setting("balance_poll_ms", "")
-        # серый отпечаток для поллинга одинаков на одном кадре и разный на другом
-        _load_numpy()
-        assert np is not None, "numpy нужен для резервного поллинга"
-        frame = bytearray(16 * 16 * 4)
-        sig_a = gray_signature_bgra(bytes(frame), 16, 16)
-        sig_b = gray_signature_bgra(bytes(frame), 16, 16)
-        assert not frames_differ(sig_a, sig_b)
-        for i in range(0, len(frame), 16):
-            frame[i] = 255
-        sig_c = gray_signature_bgra(bytes(frame), 16, 16)
-        assert frames_differ(sig_a, sig_c)
-        # мастер калибровки и предпросмотр зон определены (Tk не запускаем)
-        assert isinstance(ZonePreview, type) and callable(ZonePreview)
-        assert isinstance(CalibrationWizard, type)
-        assert hasattr(CalibrationWizard, "on_result")
-        assert hasattr(CalibrationWizard, "_build_balance")
-        assert hasattr(ZonePreview, "show")
     finally:
         k.close()
         for f in (p, Path(str(p) + "-wal"), Path(str(p) + "-shm")):
@@ -19136,7 +15460,7 @@ def main():
             time.sleep(0.15)
     if not single_instance():
         ctypes.windll.user32.MessageBoxW(
-            0, "Majestic Kassa уже запущена — ищи окно на панели задач.", APP, 0x40)
+            0, "Majestic Helper уже запущена — ищи окно на панели задач.", APP, 0x40)
         return
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
@@ -19165,6 +15489,7 @@ def main():
     app = App(root, kassa, profile)
     splash.show_done()
     splash.close()
+    splash = None
     app._splash_open = False
     if launch_setting(kassa, "launch_window", "maximized") == "maximized":
         app.main.open_startup()     # 1280x820 строго по центру, шапка и панель задач видны

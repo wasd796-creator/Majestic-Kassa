@@ -1,4 +1,4 @@
-"""Автотесты Majestic Kassa: запуск `python test_suite.py` (на временной БД)."""
+"""Автотесты Majestic Helper: запуск `python test_suite.py` (на временной БД)."""
 import sqlite3
 import tempfile
 import tkinter as tk
@@ -45,6 +45,25 @@ class TestDatabase(BaseCase):
         ocols = {r[1] for r in self.k.db.execute("PRAGMA table_info(ops)")}
         self.assertIn("source", ocols)
 
+    def test_manual_only_and_overlay_default_off(self):
+        # 5.0: экранного автоучёта нет, оверлей по умолчанию выключен
+        self.assertEqual(self.k.get_setting("manual_only"), "1")
+        self.assertEqual(self.k.get_setting("overlay_on"), "0")
+        for key in ("ocr_on", "balance_poll_on", "lot_catch_on"):
+            self.assertIsNone(self.k.get_setting(key))
+        self.k.add("out", 1250, "cash", "Маркетплейс", "Жерех ×2")
+        row = self.k.last_op()
+        self.assertEqual((row["kind"], row["amount"], row["item"],
+                          row["source"]),
+                         ("out", 1250, "Жерех ×2", "manual"))
+        self.assertEqual(self.k.balance("cash"), -1250)
+        self.k.add("in", 5000, "bank", "Зарплата", "")
+        self.assertEqual(self.k.balance("bank"), 5000)
+        self.assertEqual(self.k.today_stats()[:2], (5000, 1250))
+        # сброс возвращает оверлей в выключенное состояние
+        self.k.reset_all()
+        self.assertEqual(self.k.get_setting("overlay_on"), "0")
+
     def test_old_db_migrations(self):
         path = self.tmp / "old.db"
         raw = sqlite3.connect(path)
@@ -81,61 +100,49 @@ class TestDatabase(BaseCase):
             k.close()
 
 
-class TestPurchaseParser(unittest.TestCase):
-    def test_modal_quantity_price_and_payment(self):
-        base = ("Покупка товара\nНазвание товара:\nОпарыши\n"
-                "Продавец: Vitalya Scytche #278799\n"
-                "Состояние: 0% Доступно кол-во: 2 827 шт. Цена за 1 шт: $1\n"
-                "Количество Стоимость\n3 шт. $7\n")
-        cash = m.parse_purchase_modal(base + "Оплатить наличными")
-        self.assertIsNotNone(cash)
-        self.assertEqual(cash["name"], "Опарыши")
-        self.assertEqual(cash["quantity"], 3)
-        self.assertEqual(cash["total_price"], 7)
-        self.assertEqual(cash["unit_price"], 1)
-        self.assertEqual(cash["payment"], "Наличные")
-        bank = m.parse_purchase_modal(base + "Оплатить картой")
-        self.assertEqual(bank["payment"], "Банк")
-
-    def test_fuzzy_category(self):
-        hit = m.resolve_purchase("Опарыши", [("Опарыши", "items", 1)])
-        self.assertEqual((hit["name"], hit["category"], hit["avg"]),
-                         ("Опарыши", "Предметы", 1))
-        typo = m.resolve_purchase("Жерих", [("Жерех", "items", 625)])
-        self.assertEqual((typo["name"], typo["avg"]), ("Жерех", 625))
+class TestAssets(BaseCase):
+    def test_assets_crud_and_total(self):
+        self.assertEqual(self.k.assets_total(), 0)
+        self.assertIsNone(self.k.add_asset("vehicle", "  ", 100))
+        aid = self.k.add_asset("vehicle", "Sultan", 1500000, "тюнинг")
+        self.assertEqual(self.k.assets_total(), 1500000)
+        self.k.add_asset("business", "Автомойка", 500000)
+        self.assertEqual(self.k.assets_total(), 2000000)
+        self.assertTrue(self.k.update_asset(aid, "vehicle", "Sultan RS", 1700000))
+        self.assertEqual(self.k.assets_total(), 2200000)
+        self.assertFalse(self.k.update_asset(aid, "vehicle", "", 1))
+        self.k.delete_asset(aid)
+        self.assertEqual(self.k.assets_total(), 500000)
+        self.k.reset_all()
+        self.assertEqual(self.k.assets_total(), 0)
 
 
-class TestBalanceFilter(BaseCase):
-    def _fake_app(self):
-        app = object.__new__(m.App)
-        app.kassa = self.k
-        app._bal_candidate = {"cash": None, "bank": None}
-        app._bal_count = {"cash": 0, "bank": 0}
-        app._bal_unconfirmed = {"cash": False, "bank": False}
-        app.purchase_modal_open = False
-        app._modal_checked_at = 0.0
-        app.pending_lot = None
-        app.lot_busy = False
-        return app
+class TestManualAccounting(BaseCase):
+    def test_update_op_recalculates_balance(self):
+        self.k.add("in", 3000, "cash", "Продажа", "Жерех")
+        op_id = self.k.last_op()["id"]
+        self.k.update_op(op_id, "out", 1200, "bank", "Маркетплейс", "Жерех")
+        self.assertEqual(self.k.balance("cash"), 0)
+        self.assertEqual(self.k.balance("bank"), -1200)
+        row = self.k.last_op()
+        self.assertEqual((row["kind"], row["amount"], row["account"],
+                          row["category"]),
+                         ("out", 1200, "bank", "Маркетплейс"))
 
-    def test_single_zero_drop_ignored_and_real_change_recorded(self):
-        app = self._fake_app()
-        self.k.set_balance("cash", 100000)
-        self.k.set_setting("ocr_ready_cash", "1")
-        for _ in range(3):
-            self.assertFalse(app._balance_accept("cash", 0))
-            self.assertEqual(self.k.balance("cash"), 100000)
-        self.assertEqual(self.k.ops(), [])
-        self.assertTrue(app._balance_accept("cash", 0))
-
+    def test_transfer_is_neutral_and_moves_money(self):
         self.k.set_balance("cash", 10000)
-        app._bal_candidate["cash"] = None
-        app._bal_count["cash"] = 0
-        self.assertFalse(app._balance_accept("cash", 10500))
-        self.assertTrue(app._balance_accept("cash", 10500))
-        self.assertEqual(self.k.auto_sync("cash", 10500), "in")
-        self.assertEqual(self.k.balance("cash"), 10500)
-        self.assertEqual(self.k.ops()[0]["amount"], 500)
+        self.k.set_balance("bank", 0)
+        self.assertIsNone(self.k.add_transfer(0, "cash", "bank"))
+        self.assertIsNone(self.k.add_transfer(500, "cash", "cash"))
+        self.assertIsNotNone(self.k.add_transfer(2500, "cash", "bank"))
+        self.assertEqual(self.k.balance("cash"), 7500)
+        self.assertEqual(self.k.balance("bank"), 2500)
+        self.assertEqual(self.k.today_stats()[:2], (0, 0))
+        rows = self.k.ops(limit=2)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual({r["category"] for r in rows},
+                         {m.NEUTRAL_TRANSFER_CATEGORY})
+        self.assertEqual({r["account"] for r in rows}, {"cash", "bank"})
 
 
 class TestClothesCatalog(BaseCase):
@@ -275,7 +282,9 @@ class TestOverlayAndTheme(BaseCase):
                     self.assertEqual(m.config_get("ui_theme")["preset"], preset)
 
                 overlay = m.Overlay(SimpleNamespace(root=root, kassa=self.k))
+                self.assertFalse(overlay.enabled)
                 overlay.apply_settings()
+                self.assertFalse(overlay.enabled)
                 self.assertFalse(overlay.drag_enabled)
                 ev = SimpleNamespace(x_root=200, y_root=300)
                 overlay._drag_start(ev)
@@ -312,6 +321,25 @@ class TestOverlayAndTheme(BaseCase):
                 m.CONFIG_PATH = old_cfg
         finally:
             root.destroy()
+
+
+class TestWindowResize(unittest.TestCase):
+    def test_resize_geometry_edges_and_limits(self):
+        bounds = (0, 0, 1920, 1080)
+        # правый/нижний край: растём, но не выходим за рабочую область
+        self.assertEqual(
+            m._resized_geometry(900, 100, 900, 620, 500, 500, "se",
+                                900, 620, bounds),
+            (900, 100, 1020, 980))
+        # левый/верхний край: окно сдвигается, размер не меньше минимума
+        self.assertEqual(
+            m._resized_geometry(10, 10, 900, 620, -50, -50, "nw",
+                                900, 620, bounds),
+            (0, 0, 910, 630))
+        self.assertEqual(
+            m._resized_geometry(100, 100, 900, 620, 250, -250, "sw",
+                                900, 620, bounds),
+            (100, 100, 900, 620))
 
 
 if __name__ == "__main__":

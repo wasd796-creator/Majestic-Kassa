@@ -1,4 +1,4 @@
-# Majestic Kassa — локальный кеш изображений маркетплейса.
+# Majestic Helper — локальный кеш изображений маркетплейса.
 # Сетевые запросы и ресайз идут только в фоновых потоках; GUI получает
 # готовые PIL-миниатюры через свой callback (обычно кладёт их в queue).
 from __future__ import annotations
@@ -14,44 +14,120 @@ import queue
 import re
 import threading
 import time
+import urllib.error
+import urllib.request
 from collections import OrderedDict
 from pathlib import Path
 from urllib.parse import urljoin
 
-try:
-    import requests
-except Exception:  # pragma: no cover - без requests останутся заглушки
-    requests = None
+_HTTP_LOCK = threading.Lock()
+_HTTP_CF = None
+_HTTP_CF_TRIED = False
+_BLOCK_CODES = (403, 429, 503)
 
-try:
-    from curl_cffi import requests as cffi_requests
-except Exception:  # pragma: no cover - без curl-cffi работает обычный requests
-    cffi_requests = None
+
+def _http_cffi():
+    """curl_cffi (TLS как Chrome) — только фоллбэк: urllib отдаёт те же страницы."""
+    global _HTTP_CF, _HTTP_CF_TRIED
+    with _HTTP_LOCK:
+        if not _HTTP_CF_TRIED:
+            _HTTP_CF_TRIED = True
+            try:
+                from curl_cffi import requests as _mod
+                _HTTP_CF = _mod
+            except Exception:  # pragma: no cover - без curl-cffi остаётся urllib
+                _HTTP_CF = None
+        return _HTTP_CF
+
+
+class _Resp:
+    """Ответ в том виде, который ожидают загрузчики фото: .content/.headers/..."""
+
+    def __init__(self, raw):
+        self._raw = raw
+        self._data = None
+        self.status_code = int(getattr(raw, "status", 200) or 200)
+        self.headers = raw.headers
+        self.encoding = "utf-8"
+
+    @property
+    def content(self):
+        if self._data is None:
+            self._data = self._raw.read()
+        return self._data
+
+    def iter_content(self, size=65536):
+        while True:
+            chunk = self._raw.read(size)
+            if not chunk:
+                return
+            yield chunk
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+    def close(self):
+        try:
+            self._raw.close()
+        except Exception:
+            pass
+
+
+class _Session:
+    """Фоновый загрузчик поверх urllib; при блокировке (403/429/503) — curl_cffi."""
+
+    def __init__(self):
+        self.headers = {}
+
+    def _open(self, url, headers, timeout):
+        merged = {"User-Agent": UA}
+        merged.update(self.headers)
+        merged.update(headers or {})
+        if isinstance(timeout, (tuple, list)):
+            timeout = max(timeout)
+        request = urllib.request.Request(url, headers=merged)
+        return _Resp(urllib.request.urlopen(request, timeout=timeout))
+
+    def get(self, url, headers=None, timeout=20, stream=False):
+        try:
+            return self._open(url, headers, timeout)
+        except urllib.error.HTTPError as exc:
+            if exc.code not in _BLOCK_CODES:
+                try:
+                    exc.close()
+                except Exception:
+                    pass
+                raise
+            saved = exc
+        except Exception as exc:
+            saved = exc
+        cffi = _http_cffi()
+        if cffi is not None:
+            try:
+                return cffi.get(url, headers={**self.headers, **(headers or {})},
+                                timeout=timeout, stream=stream,
+                                impersonate="chrome")
+            except Exception:
+                pass
+        try:
+            if hasattr(saved, "close"):
+                saved.close()
+        except Exception:
+            pass
+        raise saved
+
+    def close(self):
+        pass
 
 
 def _http_session():
-    """Сессия с TLS-отпечатком Chrome (curl_cffi), иначе обычная requests."""
-    if cffi_requests is not None:
-        try:
-            return cffi_requests.Session(impersonate="chrome")
-        except Exception:
-            pass
-    return requests.Session() if requests is not None else None
+    return _Session()
 
 
 def _http_get(url, headers=None, timeout=20, stream=False):
-    """GET через curl_cffi (impersonate='chrome'), фоллбэк — requests."""
-    if cffi_requests is not None:
-        try:
-            return cffi_requests.get(url, headers=headers or {}, timeout=timeout,
-                                     stream=stream, impersonate="chrome")
-        except Exception:
-            if requests is None:
-                raise
-    if requests is None:
-        raise RuntimeError("requests недоступен")
-    return requests.get(url, headers=headers or {}, timeout=timeout,
-                        stream=stream)
+    return _Session().get(url, headers=headers, timeout=timeout, stream=stream)
+
 
 try:
     from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageOps
@@ -59,7 +135,7 @@ except Exception:  # pragma: no cover - без Pillow останутся заг�
     Image = ImageChops = ImageDraw = ImageFont = ImageOps = None
 
 MAX_BYTES = 8 * 1024 * 1024
-UA = "MajesticKassa/4.1 (+local price analytics)"
+UA = "MajesticHelper/4.1 (+local price analytics)"
 
 PALETTE = {
     "items": ("#f05a7e", "#3a2030", "#ffe3ec"),
@@ -167,7 +243,7 @@ def _thumb_from_image(image, size):
 
 
 class ImageCache:
-    """Дисковый + памяти кеш миниатюр с фоновой загрузкой через requests/Pillow."""
+    """Дисковый + памяти кеш миниатюр с фоновой загрузкой через urllib/Pillow."""
 
     def __init__(self, cache_dir, workers=4, mem_limit=80):
         self.dir = Path(cache_dir)
@@ -213,8 +289,6 @@ class ImageCache:
             return None
 
     def _download(self, url):
-        if requests is None and cffi_requests is None:
-            raise RuntimeError("requests недоступен")
         response = _http_get(url, timeout=(6, 18), stream=True,
                              headers={"User-Agent": UA,
                                       "Accept": "image/*,*/*;q=0.8"})
@@ -359,7 +433,7 @@ class ImageCache:
 
 WIKI_BASE = "https://wiki.majestic-rp.ru"
 SITE_BASE = "https://majestic-rp.ru"
-CATALOG_UA = "MajesticKassa/4.1 (+local image catalog)"
+CATALOG_UA = "MajesticHelper/4.1 (+local image catalog)"
 _IMG_TAG_RE = re.compile(r"<img\b[^>]*>", re.I)
 _GENERIC_NAMES = {
     "logo", "icon", "icons", "back", "human", "biker", "particles", "image",
@@ -825,13 +899,110 @@ def _merge_next_into(found, markup, is_clothes=True):
             entry["gov_allowed"] = meta["gov_allowed"]
 
 
+_VEHICLE_TYPES = {
+    "car": "Легковые", "moto": "Мотоциклы", "truck": "Грузовики",
+    "boat": "Водный транспорт", "heli": "Вертолёты", "plane": "Самолёты",
+    "bicycle": "Велосипеды",
+}
+
+
+def _rsc_stream_json(markup):
+    """Next.js RSC-поток streamController.enqueue(...) -> JSON-массив ссылок."""
+    chunks = re.findall(
+        r'streamController\.enqueue\(("(?:[^"\\]|\\.)*")\)', markup or "", re.S)
+    if not chunks:
+        return None
+    try:
+        raw = "".join(json.loads(chunk) for chunk in chunks)
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+    return data if isinstance(data, list) else None
+
+
+def _parse_vehicles_page(markup):
+    """Транспорт Wiki из RSC JSON: фото, гос. цена, класс, багажник, топливо."""
+    arr = _rsc_stream_json(markup)
+    if not arr:
+        return {}
+    special = {i: None for i in range(-1, -8, -1)}
+
+    def resolve(index, depth=0):
+        if isinstance(index, bool) or index is None or depth > 200:
+            return index
+        if isinstance(index, (int, float)):
+            if index < 0:
+                return special.get(int(index))
+            if int(index) >= len(arr):
+                return None
+            return resolve_value(arr[int(index)], depth + 1)
+        return index
+
+    def resolve_value(value, depth=0):
+        if isinstance(value, dict):
+            out = {}
+            for key, val in value.items():
+                if isinstance(key, str) and key.startswith("_") and key[1:].isdigit():
+                    key = resolve(int(key[1:]), depth + 1)
+                out[str(key)] = resolve(val, depth + 1)
+            return out
+        if isinstance(value, list):
+            return [resolve(item, depth + 1) for item in value]
+        return value
+
+    root = resolve_value(arr[0])
+    found = {}
+    stack = [root]
+    seen = 0
+    while stack and seen < 20000:
+        seen += 1
+        node = stack.pop()
+        if isinstance(node, dict):
+            name = node.get("name")
+            price = node.get("price")
+            url = node.get("imageUrl")
+            if (isinstance(name, str) and isinstance(price, (int, float))
+                    and isinstance(node.get("brand"), str)
+                    and isinstance(node.get("model"), str)
+                    and isinstance(url, str) and url.startswith("http")
+                    and name not in found):
+                mc_price = node.get("mcPrice")
+                wiki_price = max(0, int(price or 0))
+                currency = "$"
+                if not wiki_price and isinstance(mc_price, (int, float)):
+                    wiki_price = max(0, int(mc_price))
+                    currency = "MC" if wiki_price else ""
+                if not wiki_price:
+                    currency = ""
+                vtype = str(node.get("type") or "").strip()
+                found[name] = {
+                    "url": url, "gender": "", "is_clothes": False,
+                    "is_vehicle": True,
+                    "type": _VEHICLE_TYPES.get(vtype, vtype or "Транспорт"),
+                    "sub_category": _VEHICLE_TYPES.get(vtype, vtype or "Транспорт"),
+                    "wiki_price": wiki_price, "wiki_currency": currency,
+                    "gov_allowed": "",
+                    "vehicle_class": str(node.get("vehicleClass") or "").strip(),
+                    "max_speed": str(node.get("maxSpeed") or "").strip(),
+                    "trunk": str(node.get("trunkCapacity") or "").strip(),
+                    "fuel": str(node.get("fuelType") or "").strip(),
+                }
+                continue
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    return found
+
+
 def parse_catalog_images(markup, base=WIKI_BASE,
                          skip_src=("/images/home/",), with_meta=False,
-                         default_gender="", is_clothes=False):
+                         default_gender="", is_clothes=False, vehicles=False):
     """HTML -> {название: URL} или {название: {url, gender, type, sub_category, is_clothes}}."""
     found = {}
     if not markup:
         return found
+    if vehicles:
+        return _parse_vehicles_page(markup)
     if with_meta:
         cards = list(_CARD_RE.finditer(markup))
         if cards:
@@ -897,7 +1068,12 @@ def _merge_catalog(target, pairs):
                                 "is_clothes": bool(value.get("is_clothes")),
                                 "wiki_price": int(value.get("wiki_price") or 0),
                                 "wiki_currency": str(value.get("wiki_currency") or ""),
-                                "gov_allowed": str(value.get("gov_allowed") or "")}
+                                "gov_allowed": str(value.get("gov_allowed") or ""),
+                                "is_vehicle": bool(value.get("is_vehicle")),
+                                "vehicle_class": str(value.get("vehicle_class") or ""),
+                                "max_speed": str(value.get("max_speed") or ""),
+                                "trunk": str(value.get("trunk") or ""),
+                                "fuel": str(value.get("fuel") or "")}
         elif isinstance(value, dict) and isinstance(old, dict):
             old["gender"] = old.get("gender") or value.get("gender") or ""
             kind = (old.get("sub_category") or old.get("type")
@@ -907,6 +1083,11 @@ def _merge_catalog(target, pairs):
             # Совпадение с is_clothes=0 (например, /ru/items) оставляет в Предметах.
             old["is_clothes"] = bool(old.get("is_clothes")
                                      and value.get("is_clothes"))
+            old["is_vehicle"] = bool(old.get("is_vehicle")
+                                     or value.get("is_vehicle"))
+            for field in ("vehicle_class", "max_speed", "trunk", "fuel"):
+                if not old.get(field) and value.get(field):
+                    old[field] = value.get(field)
             old["wiki_price"] = int(value.get("wiki_price")
                                     or old.get("wiki_price") or 0)
             if value.get("wiki_price"):
@@ -942,8 +1123,6 @@ WIKI_CATALOG_SECTIONS = (
 
 def sync_catalog_images(max_pages=20, status=None, timeout=20):
     """Фоновый сбор фото: главная majestic-rp.ru + все разделы каталога Wiki."""
-    if requests is None and cffi_requests is None:
-        return {}
 
     def note(text):
         if status:
@@ -961,10 +1140,13 @@ def sync_catalog_images(max_pages=20, status=None, timeout=20):
     def get_text(url):
         try:
             response = session.get(url, timeout=timeout)
-            if response.status_code != 200:
-                return ""
-            response.encoding = "utf-8"
-            return response.content.decode("utf-8", errors="replace")
+            try:
+                if response.status_code != 200:
+                    return ""
+                response.encoding = "utf-8"
+                return response.content.decode("utf-8", errors="replace")
+            finally:
+                response.close()
         except Exception:
             return ""
 
@@ -975,6 +1157,7 @@ def sync_catalog_images(max_pages=20, status=None, timeout=20):
         for section, label in WIKI_CATALOG_SECTIONS:
             note(f"Фото-каталог Wiki: {label}…")
             is_clothes = section.startswith("/ru/clothes/")
+            is_vehicles = section in ("/ru/vehicles", "/ru/standard-vehicles")
             # Мета нужна всем разделам: явный is_clothes=0 для /ru/items и др.
             with_meta = True
             default_gender = ("male" if "/clothes/male" in section
@@ -986,7 +1169,8 @@ def sync_catalog_images(max_pages=20, status=None, timeout=20):
                 pairs = parse_catalog_images(get_text(url), base=WIKI_BASE,
                                              with_meta=with_meta,
                                              default_gender=default_gender,
-                                             is_clothes=is_clothes)
+                                             is_clothes=is_clothes,
+                                             vehicles=is_vehicles)
                 if not pairs:
                     break
                 fresh = {name: link for name, link in pairs.items()
@@ -1337,16 +1521,17 @@ class ServerEmblemCache:
         return self.dir / f"{code}.svg"
 
     def _download(self, code):
-        if requests is None and cffi_requests is None:
-            return None, None
         headers = {"User-Agent": UA, "Accept": "image/*,*/*;q=0.8"}
         for template in SERVER_EMBLEM_URLS:
             url = template.format(code=code)
             try:
                 response = _http_get(url, timeout=(4, 8), headers=headers)
-                if response.status_code != 200:
-                    continue
-                data = response.content
+                try:
+                    if response.status_code != 200:
+                        continue
+                    data = response.content
+                finally:
+                    response.close()
                 if not data or len(data) > MAX_BYTES:
                     continue
                 head = data[:500].decode("utf-8", "ignore")

@@ -364,6 +364,9 @@ class ColorPicker(tk.Frame):
     def _redraw_wheel(self):
         if Image is None or ImageTk is None:
             return
+        # Круг зависит только от яркости V: при движении по кругу не пересобираем.
+        if self._wheel_photo is not None and getattr(self, "_wheel_v", None) == self._v:
+            return
         size, wh, cx, cy, radius, _bl, _bw, _bt, _bh = self._wheel_geometry()
         base = _wheel_base_rgba(size)
         if base is None:
@@ -375,6 +378,7 @@ class ColorPicker(tk.Frame):
         rgba = rgb.convert("RGBA")
         rgba.putalpha(base.getchannel("A"))
         self._wheel_photo = ImageTk.PhotoImage(rgba)
+        self._wheel_v = self._v
         if self._wheel_img_id is None:
             self._wheel_img_id = self.canvas.create_image(
                 4, 4, anchor="nw", image=self._wheel_photo)
@@ -384,6 +388,10 @@ class ColorPicker(tk.Frame):
 
     def _redraw_value_bar(self):
         if Image is None or ImageTk is None:
+            return
+        # Шкала зависит от тона и насыщенности: при движении по ней не пересобираем.
+        key = (self._h, self._s, self._line)
+        if self._value_photo is not None and getattr(self, "_bar_key", None) == key:
             return
         _size, _wh, _cx, _cy, _r, bar_left, bar_w, bar_top, bar_h = (
             self._wheel_geometry())
@@ -395,6 +403,7 @@ class ColorPicker(tk.Frame):
             draw.line((0, row, bar_w - 1, row),
                       fill=(int(r * 255), int(g * 255), int(b * 255)))
         self._value_photo = ImageTk.PhotoImage(bar)
+        self._bar_key = key
         if self._value_img_id is None:
             self._value_img_id = self.canvas.create_image(
                 bar_left, bar_top, anchor="nw", image=self._value_photo)
