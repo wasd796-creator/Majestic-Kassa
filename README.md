@@ -1,9 +1,9 @@
 <div align="center">
   <img src="icon.png" alt="Majestic Helper" width="128">
 
-  <h1>💰 Majestic Helper</h1>
+  # 💰 Majestic Helper
 
-  <p><strong>Личная бухгалтерия, аналитика и шпаргалки для игрока Majestic RP</strong></p>
+  **Личная бухгалтерия, аналитика и шпаргалки для игрока Majestic RP**
 
   <p>
     Настольный помощник для Windows: ручной учёт доходов и расходов, чистый онлайн,
@@ -11,15 +11,15 @@
     локальном приложении.
   </p>
 
-  <p>
-  </p>
+  ![Версия](https://img.shields.io/badge/version-5.0-E11D48?style=for-the-badge)
+  ![Платформа](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=for-the-badge&logo=windows&logoColor=white)
+  ![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)
+  ![База](https://img.shields.io/badge/SQLite-local%20DB-0F766E?style=for-the-badge&logo=sqlite&logoColor=white)
+  ![Безопасность](https://img.shields.io/badge/safe-no%20inject%20%7C%20no%20memory%20read-16A34A?style=for-the-badge&logo=shield&logoColor=white)
 </div>
-
-<br>
 
 > [!IMPORTANT]
 > **Majestic Helper — неофициальная фанатская утилита для личного учёта статистики.** Она не связана с администрацией Majestic RP, не одобрена и не поддерживается ею. Программа не читает память `GTA5.exe`, не инжектится в процесс игры, не смотрит на экран, не читает уведомления и не автоматизирует игровые действия. Все деньги вносятся только вручную.
-
 
 ## 🗺️ Содержание
 
@@ -178,9 +178,9 @@ flowchart TB
 
 ### 🎮 Для игроков
 
-1. 📦 Скачай готовую сборку из [раздела Releases](../../releases/latest).
-2. 📂 Положи `Majestic Helper.exe` в удобную папку — база, настройки, резервные копии и кэш будут храниться рядом с ним.
-3. 🧭 Запусти программу. При первом запуске откроется приветственный гайд из 4 шагов: выбор сервера, ручной учёт и профили, API-ключ и каталог Wiki, горячие клавиши и оформление.
+1. 📦 Скачай установщик `Majestic_Helper_5.0_Setup.exe` из [раздела Releases](../../releases/latest).
+2. 🛠️ Запусти установщик и следуй подсказкам (права администратора не нужны). База, настройки, резервные копии и кэш будут храниться в папке установки рядом с `Majestic Helper.exe`.
+3. 🧭 Запусти программу с рабочего стола или из меню «Пуск». При первом запуске откроется приветственный гайд из 4 шагов: выбор сервера, ручной учёт и профили, API-ключ и каталог Wiki, горячие клавиши и оформление.
 4. ✍️ Начни с простого: запиши первую операцию на главной или нажми `Ctrl + Alt + M` прямо в игре.
 
 > [!TIP]
@@ -213,7 +213,7 @@ python test_suite.py
 build_exe.bat
 ```
 
-Скрипт сам установит зависимости сборки, соберёт onefile-приложение `Majestic Helper.exe` и вложит внутрь иконки `icon.png` / `icon.ico`, шрифт `fonts/Inter.ttf`, `config.example.json` и все seed-файлы: `clothes_seed.json.gz`, `servers_seed.json.gz`, `wiki_data_seed.json.gz`, `fletcher_seed.json.gz`, `bp_seed.json.gz` и `bp_images.json.gz`.
+Скрипт сам установит зависимости сборки, соберёт переносимый onefile-`Majestic Helper.exe` (в отличие от установщика из Releases) и вложит внутрь иконки `icon.png` / `icon.ico`, шрифт `fonts/Inter.ttf`, `config.example.json` и seed-файлы, если они есть в папке: `clothes_seed.json.gz`, `servers_seed.json.gz`, `wiki_data_seed.json.gz`, `fletcher_seed.json.gz`, `bp_seed.json.gz` и `bp_images.json.gz`.
 
 ⚡ Быстрый запуск из исходников без консольного окна — `Касса.bat` (через `pythonw`).
 
@@ -357,7 +357,7 @@ build_exe.bat
 <details>
 <summary><b>Где хранятся мои данные и как сделать резервную копию?</b></summary>
 
-Рядом с `Majestic Helper.exe`: база `kassa.db`, настройки `config.json`, кэш `cache/` и резервные копии `backups/`. Кнопка «Сделать резервную копию» находится в настройках. Для переноса на другой компьютер скопируй `kassa.db` (и при необходимости `config.json`) в ту же папку.
+В папке установки рядом с `Majestic Helper.exe` (при portable-запуске — рядом с файлом): база `kassa.db`, настройки `config.json`, кэш `cache/` и резервные копии `backups/`. Кнопка «Сделать резервную копию» находится в настройках. Для переноса на другой компьютер скопируй `kassa.db` (и при необходимости `config.json`) в ту же папку.
 
 </details>
 
@@ -382,7 +382,7 @@ build_exe.bat
 
 **Majestic Helper** — неофициальная фанатская программа для личного учёта статистики. Она не связана с администрацией Majestic RP, не одобрена и не поддерживается ею. Названия **Majestic RP** и **majestic-rp.ru** принадлежат их правообладателям. Данные получены с `majestic-rp.ru`.
 
-Программа предоставляется «как есть», без гарантий; ты сам отвечаешь за сохранность своей базы и резервных копий и за соблюдение правил проекта.
+Программа предоставляется «как есть», без гарантий; ты сам отвечаешь за сохранность своей базы и резервных копий и за соблюдение правил проекта. Код распространяется по лицензии MIT (см. `LICENSE`).
 
 <div align="center">
   <sub>Сделано для игроков Majestic RP · v5.0 · Данные получены с majestic-rp.ru</sub>
