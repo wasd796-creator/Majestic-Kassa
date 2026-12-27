@@ -12,11 +12,6 @@
   </p>
 
   <p>
-    <img src="https://shields.io" alt="Version 5.0">
-    <img src="https://shields.io" alt="Windows 10 | 11">
-    <img src="https://shields.io" alt="Python 3.12+">
-    <img src="https://shields.io" alt="SQLite local DB">
-    <img src="https://shields.io" alt="Safe">
   </p>
 </div>
 
