@@ -3,8 +3,8 @@
 # готовые PIL-миниатюры через свой callback (обычно кладёт их в queue).
 from __future__ import annotations
 
-import gc
 import gzip
+import itertools
 import hashlib
 import html
 import json
@@ -253,7 +253,8 @@ class ImageCache:
         self._lock = threading.Lock()
         self._mem = OrderedDict()
         self._pending = {}
-        self._q = queue.Queue()
+        self._q = queue.PriorityQueue()
+        self._seq = itertools.count()
         for index in range(self.workers):
             threading.Thread(target=self._worker, name=f"img-cache-{index}",
                              daemon=True).start()
@@ -331,6 +332,8 @@ class ImageCache:
         if isinstance(urls, str):
             urls = [urls]
         urls = [str(u).strip() for u in (urls or []) if str(u or "").strip()]
+        # фото не тянем с самого Fletcher: прямые запросы туда ведут к бану
+        urls = [u for u in urls if "fletcher-wiki.ru" not in u.lower()]
         if not urls:
             return placeholder(size, category), False
         for url in urls:
@@ -362,8 +365,10 @@ class ImageCache:
         text = str(url or "").strip()
         return [text] if text else []
 
-    def load_async(self, url, size, category, callback, report=None):
-        """Миниатюра в callback(image) из фона; report(image, найдено_ли_фото)."""
+    def load_async(self, url, size, category, callback, report=None,
+                   priority=False):
+        """Миниатюра в callback(image) из фона; report(image, найдено_ли_фото).
+        priority=True ставит запрос в начало очереди (открытая карточка товара)."""
         urls = self._norm_urls(url)
         size = max(16, int(size))
         key = self._mem_key(tuple(urls) if len(urls) > 1 else (urls[0] if urls else ""),
@@ -386,11 +391,12 @@ class ImageCache:
                     except Exception:
                         pass
             return
-        self._q.put((key, urls, size, category or "items"))
+        self._q.put((0 if priority else 1, next(self._seq),
+                     (key, urls, size, category or "items")))
 
     def _worker(self):
         while True:
-            key, urls, size, category = self._q.get()
+            _prio, _seq, (key, urls, size, category) = self._q.get()
             found = False
             try:
                 thumb, found = self._load_picture(urls, size, category)
@@ -399,7 +405,6 @@ class ImageCache:
                     thumb, found = placeholder(size, category), False
                 except Exception:
                     thumb = None
-            evicted = False
             with self._lock:
                 callbacks = self._pending.pop(key, [])
                 if thumb is not None:
@@ -407,9 +412,6 @@ class ImageCache:
                     self._mem.move_to_end(key)
                     while len(self._mem) > self.mem_limit:
                         self._mem.popitem(last=False)
-                        evicted = True
-            if evicted:
-                gc.collect()
             for callback, report in callbacks:
                 if report:
                     try:

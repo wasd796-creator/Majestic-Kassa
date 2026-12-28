@@ -1,0 +1,1401 @@
+/* Majestic Helper — тема Qt в стиле Majestic (токены подставляет core/theme.py) */
+
+QMainWindow, QWidget#root, QStackedWidget {
+    background: @bg;
+}
+
+QWidget {
+    color: @text;
+    font-family: "Segoe UI Variable Text", "Segoe UI", "Inter", sans-serif;
+    font-size: 13px;
+    border: none;
+}
+
+/* Рамки рисуем только у явных контейнеров #card / #panel, не у текстовых блоков. */
+QLabel, QFrame {
+    background: transparent;
+    border: none;
+}
+
+/* ---------- сайдбар ---------- */
+QFrame#sidebar {
+    background: @bg;
+    border-right: 1px solid @line;
+}
+
+QLabel#appTitle {
+    font-size: 17px;
+    font-weight: 600;
+    color: @text;
+}
+
+QLabel#brandTitle {
+    font-size: 18px;
+    font-weight: 600;
+    color: @text;
+}
+
+QLabel#brandSub {
+    font-size: 13px;
+    font-weight: 600;
+    color: @accent;
+    letter-spacing: 1px;
+}
+
+QLabel#sectionTitle {
+    font-size: 10px;
+    font-weight: 600;
+    color: @dim;
+}
+
+QFrame#sideCard {
+    background: @card;
+    border: 1px solid @line;
+    border-radius: 12px;
+}
+
+QLabel#sideFieldLabel {
+    font-size: 10px;
+    font-weight: 600;
+    color: @muted;
+    letter-spacing: 0.5px;
+}
+
+QFrame#sideDivider {
+    background: @line;
+    border: none;
+    max-height: 1px;
+    min-height: 1px;
+}
+
+QPushButton#winterBtn {
+    background: @winter_bg;
+    border: 1px solid @winter_line;
+    border-radius: 8px;
+    color: @winter_fg;
+    font-size: 13px;
+    font-weight: 600;
+    padding: 9px 10px;
+    text-align: center;
+}
+
+QPushButton#winterBtn:hover {
+    border-color: @winter_fg;
+}
+
+QLabel#statusPill {
+    border-radius: 11px;
+    padding: 5px 10px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+QLabel#statusPill[online="true"] {
+    background: @pill_on_bg;
+    color: @pill_on_fg;
+}
+
+QLabel#statusPill[online="false"] {
+    background: @pill_off_bg;
+    color: @pill_off_fg;
+}
+
+QLabel#muted, QLabel#kpiSub, QLabel#pageSubtitle {
+    color: @muted;
+    font-size: 12px;
+}
+
+QLabel#kpiSub {
+    font-size: 12px;
+}
+
+QPushButton#navButton {
+    background: transparent;
+    border: none;
+    border-left: 3px solid transparent;
+    border-radius: 12px;
+    text-align: left;
+    padding: 8px 10px 8px 10px;
+    min-height: 24px;
+    color: @muted;
+    font-size: 14px;
+}
+
+QPushButton#navButton:hover {
+    background: @hover;
+    color: @text;
+}
+
+QPushButton#navButton:checked {
+    background: @nav_active;
+    border-left: 3px solid #FFFFFF;
+    border-radius: 12px;
+    color: @nav_active_fg;
+    font-weight: 600;
+}
+
+QPushButton#sectionButton {
+    background: transparent;
+    border: none;
+    text-align: left;
+    padding: 10px 8px 4px 8px;
+    color: @dim;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.5px;
+}
+
+QPushButton#sectionButton:hover {
+    color: @text;
+}
+
+QPushButton#iconButton {
+    background: transparent;
+    border: none;
+    border-radius: 8px;
+    padding: 5px;
+}
+
+QPushButton#iconButton:hover {
+    background: @hover;
+}
+
+/* ---------- кнопки ---------- */
+QPushButton {
+    background: @card2;
+    border: 1px solid @line;
+    border-radius: 8px;
+    padding: 8px 14px;
+    color: @text;
+    font-size: 13px;
+}
+
+QPushButton#filterPill {
+    background: transparent;
+    border: 1px solid @line;
+    border-radius: 15px;
+    padding: 6px 14px;
+    color: @muted;
+    font-size: 12px;
+    font-weight: 500;
+}
+
+QPushButton#filterPill:hover {
+    background: @hover;
+    color: @text;
+}
+
+QPushButton#filterPill:checked {
+    background: @accent;
+    border-color: @accent;
+    color: @on_accent;
+    font-weight: 600;
+}
+
+QPushButton:hover {
+    background: @hover;
+}
+
+QPushButton:pressed {
+    background: @press;
+}
+
+QPushButton:disabled {
+    background: @card2;
+    color: @dim;
+}
+
+QPushButton#primary {
+    background: @accent;
+    border: 1px solid @accent;
+    color: @on_accent;
+    font-weight: 600;
+}
+
+QPushButton#primary:hover {
+    background: @accent_hover;
+    border-color: @accent_hover;
+}
+
+QPushButton#primary:pressed {
+    background: @accent_press;
+    border-color: @accent_press;
+}
+
+QPushButton#advancedColorsBtn {
+    background: @accent_soft;
+    border: 1px solid @accent;
+    color: @accent;
+    font-weight: 600;
+    padding: 8px 16px;
+}
+
+QPushButton#advancedColorsBtn:hover {
+    background: @accent;
+    border-color: @accent;
+    color: @on_accent;
+}
+
+QPushButton#danger {
+    background: @danger_bg;
+    border: 1px solid @line;
+    color: @danger_fg;
+}
+
+QPushButton#danger:hover {
+    background: @danger_bg_hover;
+}
+
+QPushButton#toggleKind {
+    background: @card2;
+    border: 1px solid @line;
+    color: @muted;
+    font-weight: 600;
+    border-radius: 14px;
+}
+
+QPushButton#toggleKind[kind="in"]:checked {
+    background: @green;
+    border-color: @green;
+    color: #FFFFFF;
+}
+
+QPushButton#toggleKind[kind="out"]:checked {
+    background: @red;
+    border-color: @red;
+    color: #FFFFFF;
+}
+
+QPushButton#toggleAcc {
+    background: transparent;
+    border: 1px solid @line;
+    color: @muted;
+    border-radius: 8px;
+    padding: 6px 12px;
+}
+
+QPushButton#toggleAcc:checked {
+    background: @card2;
+    color: @text;
+    font-weight: 600;
+}
+
+/* ---------- карточки ---------- */
+QFrame#card, QFrame#panel {
+    background: @card;
+    border: 1px solid @line;
+    border-radius: 12px;
+}
+
+QLabel#kpiLabel {
+    color: @dim;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.5px;
+}
+
+QLabel#kpiValue {
+    font-size: 24px;
+    font-weight: 600;
+    color: @text;
+}
+
+QLabel#kpiValueAccent {
+    font-size: 24px;
+    font-weight: 600;
+    color: @accent;
+}
+
+QLabel#pageTitle {
+    font-size: 18px;
+    font-weight: 600;
+    color: @text;
+}
+
+QLabel#infoBadge {
+    background: @card2;
+    border: 1px solid @line;
+    border-radius: 9px;
+    color: @muted;
+    font-size: 11px;
+    font-weight: 600;
+    min-width: 18px;
+    max-width: 18px;
+    min-height: 18px;
+    max-height: 18px;
+}
+
+QLabel#goalTitle {
+    font-size: 15px;
+    font-weight: 600;
+    color: @text;
+}
+
+QLabel#onlineLine {
+    font-size: 13px;
+    color: @text;
+}
+
+QLabel#placeholderBadge {
+    background: @accent_soft;
+    color: @accent;
+    border: 1px solid @line;
+    border-radius: 10px;
+    padding: 3px 10px;
+    font-size: 10px;
+    font-weight: 600;
+}
+
+QLabel#accentCap {
+    color: @accent;
+    font-weight: 600;
+}
+
+QLabel#keyBadge {
+    color: @accent;
+    font-weight: 600;
+    padding: 3px 10px;
+    border: 1px solid @accent;
+    border-radius: 8px;
+    background: transparent;
+}
+
+QLabel#greenText {
+    color: @green;
+    font-weight: 600;
+}
+
+QLabel#amberText {
+    color: @amber;
+    font-weight: 600;
+}
+
+QLabel#dimText {
+    color: @dim;
+}
+
+QFrame#toolRow {
+    background: @card2;
+    border-radius: 10px;
+}
+
+QFrame#toolRow QLabel {
+    background: transparent;
+    border: none;
+}
+
+QLabel#topBadge {
+    background: @amber;
+    color: #09090B;
+    border: none;
+    border-radius: 10px;
+    padding: 3px 10px;
+    font-size: 10px;
+    font-weight: 600;
+}
+
+/* ---------- поля ввода ---------- */
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QDateEdit {
+    background: @card2;
+    border: 1px solid @line;
+    border-radius: 6px;
+    padding: 6px 9px;
+    color: @text;
+    font-size: 13px;
+    selection-background-color: @accent;
+    selection-color: @on_accent;
+}
+
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QDateEdit:focus {
+    border-color: @accent;
+}
+
+QLineEdit::placeholder {
+    color: @dim;
+}
+
+QComboBox::drop-down {
+    border: none;
+    width: 22px;
+}
+
+QComboBox::down-arrow {
+    image: url("@arrow_down");
+    width: 11px;
+    height: 11px;
+}
+
+QSpinBox::up-button, QDoubleSpinBox::up-button {
+    subcontrol-origin: border;
+    subcontrol-position: top right;
+    width: 18px;
+    border: none;
+    background: transparent;
+}
+
+QSpinBox::down-button, QDoubleSpinBox::down-button {
+    subcontrol-origin: border;
+    subcontrol-position: bottom right;
+    width: 18px;
+    border: none;
+    background: transparent;
+}
+
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {
+    image: url("@arrow_up");
+    width: 9px;
+    height: 9px;
+}
+
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {
+    image: url("@arrow_down");
+    width: 9px;
+    height: 9px;
+}
+
+QComboBox QAbstractItemView {
+    background: @card2;
+    border: 1px solid @line;
+    color: @text;
+    selection-background-color: @accent;
+    selection-color: @on_accent;
+    outline: 0;
+    font-size: 12px;
+}
+
+/* ---------- таблица ---------- */
+QTableView, QTableWidget {
+    background: @card;
+    alternate-background-color: @row_alt;
+    color: @text;
+    border: 1px solid @line;
+    border-radius: 12px;
+    gridline-color: transparent;
+    selection-background-color: @select;
+    selection-color: @on_select;
+    outline: 0;
+    font-size: 13px;
+}
+
+QTableView::corner, QTableWidget::corner, QAbstractScrollArea::corner {
+    background: @card2;
+    border: none;
+}
+
+QCornerButton::section {
+    background: @card2;
+    border: none;
+}
+
+QTableView::item, QTableWidget::item {
+    padding: 0 10px;
+    border: none;
+}
+
+QTableView::item:hover, QTableWidget::item:hover {
+    background: @hover;
+}
+
+QTableView::item:selected, QTableWidget::item:selected {
+    background: @select;
+    color: @on_select;
+}
+
+QHeaderView {
+    background: @head;
+    border: none;
+}
+
+QHeaderView::section {
+    background: @head;
+    color: @muted;
+    border: none;
+    padding: 9px 10px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+QHeaderView::section:hover {
+    background: @card2;
+}
+
+QTableCornerButton::section {
+    background: @card2;
+    border: none;
+}
+
+/* ---------- скроллбары ---------- */
+QScrollBar:vertical {
+    background: transparent;
+    width: 10px;
+    margin: 2px;
+}
+
+QScrollBar::handle:vertical {
+    background: @scroll;
+    border-radius: 4px;
+    min-height: 30px;
+}
+
+QScrollBar::handle:vertical:hover {
+    background: @scroll_hover;
+}
+
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+    background: transparent;
+    height: 0;
+}
+
+QScrollBar:horizontal {
+    background: transparent;
+    height: 10px;
+    margin: 2px;
+}
+
+QScrollBar::handle:horizontal {
+    background: @scroll;
+    border-radius: 4px;
+    min-width: 30px;
+}
+
+QScrollBar::handle:horizontal:hover {
+    background: @scroll_hover;
+}
+
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal,
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
+    background: transparent;
+    width: 0;
+}
+
+QToolTip {
+    background: @card2;
+    color: @text;
+    border: 1px solid @line;
+    padding: 4px 8px;
+}
+
+/* ---------- вкладки-сегменты, чекбоксы, списки ---------- */
+QTabWidget::pane {
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    top: 0;
+}
+
+QTabBar::tab {
+    background: @card2;
+    color: @muted;
+    padding: 6px 14px;
+    margin-right: 6px;
+    border: none;
+    border-radius: 8px;
+    font-size: 11px;
+}
+
+QTabBar::tab:hover {
+    background: @hover;
+    color: @text;
+}
+
+QTabBar::tab:selected {
+    background: @accent;
+    color: @on_accent;
+    font-weight: 600;
+}
+
+/* segmented-кнопки в настройках/калькуляторе сделаны на QPushButton#segButton */
+QPushButton#segButton {
+    background: @card2;
+    color: @muted;
+    font-size: 12px;
+    padding: 6px 16px;
+    border: 1px solid @line;
+    border-radius: 8px;
+}
+
+QPushButton#segButton:hover {
+    background: @hover;
+    color: @text;
+}
+
+QPushButton#segButton:checked {
+    background: @accent;
+    border-color: @accent;
+    color: @on_accent;
+}
+
+QPushButton#dateField {
+    background: @card2;
+    border: 1px solid @line;
+    border-radius: 6px;
+    color: @text;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 10px;
+}
+
+QPushButton#dateField:hover {
+    border-color: @accent;
+}
+
+QPushButton#dateField:disabled {
+    background: @card2;
+    color: @dim;
+}
+
+QCalendarWidget QWidget {
+    background: @card;
+    color: @text;
+    alternate-background-color: @card2;
+}
+
+QCalendarWidget QAbstractItemView {
+    background: @card;
+    color: @text;
+    selection-background-color: @accent;
+    selection-color: @on_accent;
+    outline: 0;
+}
+
+QCalendarWidget QToolButton {
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    color: @text;
+    padding: 4px 8px;
+}
+
+QCalendarWidget QToolButton:hover {
+    background: @hover;
+}
+
+QCheckBox {
+    spacing: 8px;
+    color: @muted;
+    font-size: 12px;
+}
+
+QCheckBox::indicator {
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    border: 1px solid @line;
+    background: @card2;
+}
+
+QCheckBox::indicator:checked {
+    background: @accent;
+    border-color: @accent;
+    image: url("@check_img");
+}
+
+QCheckBox::indicator:disabled {
+    background: @card2;
+    border-color: @line;
+}
+
+QListWidget {
+    background: @card;
+    alternate-background-color: @row_alt;
+    color: @text;
+    border: 1px solid @line;
+    border-radius: 14px;
+    padding: 4px;
+    outline: 0;
+    font-size: 12px;
+}
+
+QListWidget::item {
+    padding: 8px 10px;
+    border-radius: 8px;
+}
+
+QListWidget::item:hover {
+    background: @hover;
+}
+
+QListWidget::item:selected {
+    background: @select;
+    color: @on_select;
+}
+
+QScrollArea {
+    background: transparent;
+    border: none;
+    border-radius: 12px;
+}
+
+QScrollArea > QWidget > QWidget {
+    background: transparent;
+}
+
+QSplitter::handle {
+    background: transparent;
+    width: 6px;
+}
+
+QSlider::groove:horizontal {
+    height: 6px;
+    background: @card2;
+    border-radius: 3px;
+}
+
+QSlider::handle:horizontal {
+    background: @accent;
+    width: 16px;
+    margin: -5px 0;
+    border-radius: 8px;
+}
+
+QProgressBar {
+    background: @card2;
+    border: none;
+    border-radius: 4px;
+}
+
+QProgressBar::chunk {
+    background: @accent;
+    border-radius: 4px;
+}
+
+QDialog, QMessageBox, QInputDialog {
+    background: @dialog;
+    border: 1px solid @line;
+}
+
+/* ---------- своя рамка окна и диалогов ---------- */
+QFrame#titleBar {
+    background: @bg;
+    border: none;
+}
+
+QLabel#titleBarTitle {
+    color: @muted;
+    font-size: 12px;
+    background: transparent;
+}
+
+QPushButton#winButton, QPushButton#winClose {
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    padding: 0;
+    color: @muted;
+    font-size: 13px;
+    min-width: 30px;
+    max-width: 30px;
+    min-height: 24px;
+    max-height: 24px;
+}
+
+QPushButton#winButton:hover {
+    background: @hover;
+    color: @text;
+}
+
+QPushButton#winClose:hover {
+    background: #E11D48;
+    color: #FFFFFF;
+}
+
+QFrame#dlgTitleBar {
+    background: transparent;
+    border: none;
+    border-bottom: 1px solid @line;
+}
+
+QLabel#dlgTitle {
+    color: @text;
+    font-size: 13px;
+    font-weight: 600;
+    background: transparent;
+}
+
+QPushButton#dlgClose {
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    padding: 0;
+    color: @muted;
+    font-size: 12px;
+    min-width: 26px;
+    max-width: 26px;
+    min-height: 24px;
+    max-height: 24px;
+}
+
+QPushButton#dlgClose:hover {
+    background: @danger_bg;
+    color: @danger_fg;
+}
+
+QFrame#calendarPopup {
+    background: @card2;
+    border: 1px solid @line;
+    border-radius: 10px;
+}
+
+QMenu {
+    background: @card2;
+    border: 1px solid @line;
+    border-radius: 10px;
+    padding: 4px;
+}
+
+QMenu::item {
+    padding: 6px 16px;
+    border-radius: 8px;
+    color: @text;
+    font-size: 12px;
+}
+
+QMenu::item:selected {
+    background: @accent;
+    color: @on_accent;
+}
+
+/* ---------- боевой пропуск ---------- */
+QFrame#bpHero {
+    background: @card;
+    border: 1px solid @line;
+    border-radius: 14px;
+}
+
+QLabel#bpSeason {
+    color: @accent;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1px;
+}
+
+QLabel#bpCap {
+    color: @dim;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+}
+
+QLabel#bpLevel {
+    font-size: 28px;
+    font-weight: 700;
+    color: @text;
+}
+
+QLabel#bpLevelAccent {
+    font-size: 28px;
+    font-weight: 700;
+    color: @accent;
+}
+
+QLabel#bpGoal {
+    color: #F5C451;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+QLabel#bpGain {
+    font-size: 24px;
+    font-weight: 700;
+    color: @text;
+}
+
+QProgressBar#bpProgress {
+    background: @card2;
+    border: none;
+    border-radius: 5px;
+    min-height: 10px;
+    max-height: 10px;
+}
+
+QProgressBar#bpProgress::chunk {
+    background: @accent;
+    border-radius: 5px;
+}
+
+QFrame#bpTile {
+    background: @card2;
+    border: 1px solid @line;
+    border-radius: 10px;
+}
+
+QLabel#bpTileValue {
+    font-size: 16px;
+    font-weight: 700;
+    color: @text;
+}
+
+QPushButton#levelChip {
+    background: @card2;
+    border: 1px solid @line;
+    border-radius: 15px;
+    padding: 5px 10px;
+    min-width: 34px;
+    color: @muted;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+QPushButton#levelChip:hover {
+    background: @hover;
+    color: @text;
+}
+
+QPushButton#levelChip[state="current"] {
+    border-color: #7CC8EA;
+    color: @text;
+}
+
+QPushButton#levelChip[state="final"] {
+    border-color: @accent;
+    color: @accent;
+}
+
+QPushButton#levelChip[state="selected"] {
+    background: @accent;
+    border-color: @accent;
+    color: @on_accent;
+}
+
+QFrame#bpReward {
+    background: @card2;
+    border: 1px solid @line;
+    border-left: 3px solid @line;
+    border-radius: 10px;
+}
+
+QFrame#bpReward[rarity="blue"] { border-left-color: #4FA3FF; }
+QFrame#bpReward[rarity="purple"] { border-left-color: #A879FF; }
+QFrame#bpReward[rarity="red"] { border-left-color: #FF5A6E; }
+QFrame#bpReward[rarity="gold"] { border-left-color: #F5C451; }
+QFrame#bpReward[rarity="unique"] { border-left-color: #FF9B4A; }
+
+QLabel#bpXpBadge {
+    background: @accent_soft;
+    color: @accent;
+    border-radius: 8px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+/* лента батлпасса */
+QFrame#bpTrack {
+    background: @card;
+    border: 1px solid @line;
+    border-radius: 14px;
+}
+
+QScrollArea#bpTrackScroll,
+QScrollArea#bpTrackScroll > QWidget > QWidget,
+QScrollArea#bpPageScroll,
+QScrollArea#bpPageScroll > QWidget > QWidget {
+    background: transparent;
+    border: none;
+}
+
+QFrame#bpLanePrem {
+    background: #16263C;
+    border: 1px solid #24425F;
+    border-radius: 12px;
+}
+
+QFrame#bpLaneFree {
+    background: #122238;
+    border: 1px solid #24425F;
+    border-radius: 12px;
+}
+
+QLabel#bpGutterPrem {
+    color: #F5C451;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    background: transparent;
+}
+
+QLabel#bpGutterFree {
+    color: #5AC8FA;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    background: transparent;
+}
+
+QLabel#bpGutterSub {
+    color: #5F7E9C;
+    font-size: 10px;
+    background: transparent;
+}
+
+QLabel#bpFlag {
+    border-radius: 8px;
+    padding: 2px 8px;
+    font-size: 9px;
+    font-weight: 700;
+    color: #071523;
+    background: #5AC8FA;
+}
+
+QLabel#bpFlag[kind="target"] { background: #F5C451; }
+QLabel#bpFlag[kind="current"] { background: #5AC8FA; }
+QLabel#bpFlag[kind="final"] { background: #5BE3B0; }
+
+QFrame#bpRewardRow {
+    background: @card2;
+    border: 1px solid @line;
+    border-radius: 7px;
+}
+
+QFrame#bpRewardRow[selected="1"] {
+    background: #123F5C;
+    border: 1px solid #5AC8FA;
+}
+
+QLabel#bpRowTitle {
+    color: #D5E9F7;
+    font-size: 11px;
+    font-weight: 600;
+    background: transparent;
+    border: none;
+}
+
+QLabel#bpRowXp {
+    color: @muted;
+    font-size: 10px;
+    font-weight: 600;
+    background: transparent;
+    border: none;
+}
+
+QFrame#bpRewardRow[selected="1"] QLabel#bpRowTitle {
+    color: #FFFFFF;
+}
+
+QFrame#bpRewardRow[selected="1"] QLabel#bpRowXp {
+    color: #8BE1FF;
+}
+
+QPushButton#bpPoolChip {
+    background: #123A56;
+    border: 1px solid #5AC8FA;
+    border-radius: 5px;
+    padding: 0px 5px;
+    min-height: 14px;
+    max-height: 16px;
+    font-size: 9px;
+    font-weight: 700;
+    color: #5AC8FA;
+}
+
+QPushButton#bpPoolChip:hover {
+    background: #1B537A;
+    color: #EAF8FF;
+}
+
+QPushButton#bpDustChip {
+    background: transparent;
+    border: 1px solid @line;
+    border-radius: 5px;
+    padding: 0px 5px;
+    min-height: 14px;
+    max-height: 16px;
+    font-size: 9px;
+    font-weight: 700;
+    color: @muted;
+}
+
+QPushButton#bpDustChip:hover {
+    border-color: #5AC8FA;
+    color: #EAF8FF;
+}
+
+QPushButton#bpDustChip:checked {
+    background: #1E6B52;
+    border-color: #5BE3B0;
+    color: #EFFFF8;
+}
+
+/* ---------- готовка ---------- */
+QLabel#cookTitle {
+    font-size: 15px;
+    font-weight: 700;
+    color: @text;
+}
+
+QLabel#cookModTitle {
+    font-size: 12px;
+    font-weight: 600;
+    color: @text;
+}
+
+QLabel#cookModValue {
+    color: @accent;
+    font-size: 15px;
+    font-weight: 700;
+}
+
+QLabel#cookNote {
+    color: @muted;
+    font-size: 10px;
+}
+
+QLabel#cookExp {
+    color: @green;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+QFrame#cookMod {
+    background: @card;
+    border: 1px solid @line;
+    border-radius: 10px;
+}
+
+QFrame#cookReq, QFrame#cookPanel {
+    background: @card2;
+    border: 1px solid @line;
+    border-radius: 10px;
+}
+
+QFrame#cookRow, QFrame#cookTimeRow, QFrame#cookPriceRow {
+    background: @card;
+    border: 1px solid @line;
+    border-radius: 8px;
+}
+
+QFrame#cookPriceRow[active="true"] {
+    border-color: @accent;
+}
+
+QLabel#cookChip {
+    background: @card2;
+    border: 1px solid @line;
+    border-radius: 9px;
+    padding: 2px 8px;
+    color: @muted;
+    font-size: 10px;
+    font-weight: 600;
+}
+
+QLabel#cookChipBuff {
+    background: @card2;
+    border: 1px solid @line;
+    border-radius: 9px;
+    padding: 2px 8px;
+    color: @green;
+    font-size: 10px;
+    font-weight: 600;
+}
+
+QLabel#cookQty {
+    background: @card2;
+    border: 1px solid @line;
+    border-radius: 6px;
+    padding: 1px 6px;
+    color: @text;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+QLabel#cookCount {
+    background: @accent_soft;
+    color: @accent;
+    border-radius: 8px;
+    padding: 1px 7px;
+    font-size: 10px;
+    font-weight: 700;
+}
+
+QLabel#cookPriceTag {
+    color: @muted;
+    font-size: 11px;
+}
+
+QLabel#cookPriceTag[active="true"] {
+    color: @accent;
+    font-weight: 700;
+}
+
+QLabel#cookPriceValue {
+    color: @text;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+QPushButton#cookStarBtn {
+    background: transparent;
+    border: 1px solid @line;
+    border-radius: 6px;
+    padding: 0;
+    color: @muted;
+    font-size: 13px;
+}
+
+QPushButton#cookStarBtn:hover {
+    background: @hover;
+    color: @text;
+}
+
+QPushButton#cookStarBtn:checked {
+    background: @card2;
+    border-color: @amber;
+    color: @amber;
+}
+
+QPushButton#cookIconBtn {
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    padding: 0;
+    color: @muted;
+    font-size: 14px;
+    min-width: 22px;
+    max-width: 22px;
+    min-height: 22px;
+    max-height: 22px;
+}
+
+QPushButton#cookIconBtn:hover {
+    background: @hover;
+    color: @text;
+}
+
+QPushButton#cookTimerBtn {
+    background: @card;
+    border: 1px solid @line;
+    border-radius: 8px;
+    padding: 6px 8px;
+    color: @text;
+    font-size: 12px;
+    font-weight: 600;
+    text-align: left;
+}
+
+QPushButton#cookTimerBtn:hover {
+    border-color: @accent;
+}
+
+QPushButton#cookTimerBtn[running="true"] {
+    border-color: @accent;
+    color: @accent;
+}
+
+QPushButton#cookLevelBtn {
+    background: @card2;
+    border: 1px solid @line;
+    border-radius: 6px;
+    padding: 3px 0;
+    min-width: 26px;
+    color: @muted;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+QPushButton#cookLevelBtn:hover {
+    background: @hover;
+    color: @text;
+}
+
+QPushButton#cookLevelBtn:checked {
+    background: @accent;
+    border-color: @accent;
+    color: @on_accent;
+}
+
+/* ---------- крафты ---------- */
+QLabel#craftTitle {
+    font-size: 15px;
+    font-weight: 700;
+    color: @text;
+}
+
+QLabel#craftChip, QLabel#craftChipPrice {
+    background: @card2;
+    border: 1px solid @line;
+    border-radius: 9px;
+    padding: 2px 8px;
+    color: @muted;
+    font-size: 10px;
+    font-weight: 600;
+}
+
+QLabel#craftChipPrice {
+    color: @accent;
+}
+
+QFrame#craftChance {
+    background: @card2;
+    border: 1px solid @line;
+    border-radius: 8px;
+}
+
+QLabel#craftChanceStd, QLabel#craftChancePrem {
+    color: @muted;
+    font-size: 11px;
+    font-weight: 600;
+    background: transparent;
+    border: none;
+}
+
+QLabel#craftChancePrem {
+    color: @accent;
+}
+
+QLabel#craftLvl {
+    color: @muted;
+    font-size: 10px;
+    font-weight: 600;
+    background: transparent;
+    border: none;
+}
+
+QLabel#craftPct {
+    color: @text;
+    font-size: 11px;
+    font-weight: 700;
+    background: transparent;
+    border: none;
+}
+
+QProgressBar#craftBar {
+    background: @line;
+    border: none;
+    border-radius: 3px;
+}
+
+QProgressBar#craftBar::chunk {
+    background: @accent;
+    border-radius: 3px;
+}
+
+QPushButton#craftIconBtn {
+    background: @card2;
+    border: 1px solid @line;
+    border-radius: 6px;
+    color: @muted;
+    font-size: 12px;
+    font-weight: 700;
+    padding: 0;
+}
+
+QPushButton#craftIconBtn:hover {
+    color: @accent;
+    border-color: @accent;
+}
+
+QPushButton#craftMoreBtn {
+    background: @card2;
+    border: 1px solid @line;
+    border-radius: 6px;
+    color: @muted;
+    font-size: 10px;
+    font-weight: 600;
+    padding: 3px 8px;
+}
+
+QPushButton#craftMoreBtn:hover {
+    color: @accent;
+    border-color: @accent;
+}
