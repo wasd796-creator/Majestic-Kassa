@@ -11,7 +11,7 @@
     знаний — в одном локальном приложении.
   </p>
 
-  ![Версия](https://img.shields.io/badge/version-5.0-E11D48?style=for-the-badge)
+  ![Версия](https://img.shields.io/badge/version-5.1.0-E11D48?style=for-the-badge)
   ![Платформа](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=for-the-badge&logo=windows&logoColor=white)
   ![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)
   ![Qt](https://img.shields.io/badge/PySide6-Qt%206-41CD52?style=for-the-badge&logo=qt&logoColor=white)
@@ -347,5 +347,5 @@ build_pyside.bat
 Программа предоставляется «как есть», без гарантий; ты сам отвечаешь за сохранность своей базы и резервных копий и за соблюдение правил проекта. Код распространяется по лицензии MIT (см. `LICENSE`).
 
 <div align="center">
-  <sub>Сделано для игроков Majestic RP · v5.0 · PySide6 · Данные получены с majestic-rp.ru</sub>
+  <sub>Сделано для игроков Majestic RP · v5.1.0 · PySide6 · Данные получены с majestic-rp.ru</sub>
 </div>

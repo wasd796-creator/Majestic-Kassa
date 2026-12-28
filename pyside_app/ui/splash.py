@@ -195,7 +195,7 @@ class SplashScreen(QWidget):
         self._bar.set_value(self._value)
         box.addWidget(self._bar)
         box.addStretch(1)
-        ver = QLabel("Majestic Helper · v5.0")
+        ver = QLabel("Majestic Helper · v5.1.0")
         ver.setObjectName("splashVer")
         ver.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         box.addWidget(ver)

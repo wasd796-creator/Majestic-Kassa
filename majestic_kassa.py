@@ -93,7 +93,7 @@ def fix_mojibake(text):
     return fixed or text
 
 APP = "Majestic Helper"
-VERSION = "5.0"
+VERSION = "5.1.0"
 
 
 def app_dir():

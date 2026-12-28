@@ -429,7 +429,7 @@ class MainWindow(QMainWindow):
         source_lbl.setObjectName("muted")
         source_lbl.setWordWrap(True)
         foot.addWidget(source_lbl)
-        version_lbl = QLabel("Majestic Helper · v5.0")
+        version_lbl = QLabel("Majestic Helper · v5.1.0")
         version_lbl.setObjectName("muted")
         foot.addWidget(version_lbl)
         lay.addWidget(self.side_footer)

@@ -9,8 +9,8 @@ from PySide6.QtWidgets import (
 from ...core.theme import palette
 from ..hotkeys import HOTKEYS
 
-VERSION = "v5.0.0"
-GITHUB_URL = "https://github.com/"
+VERSION = "v5.1.0"
+GITHUB_URL = "https://github.com/wasd796-creator/Majestic-Kassa"
 
 FAQ_ITEMS = (
     ("Почему оверлей не виден в игре?",

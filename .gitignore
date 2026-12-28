@@ -1,5 +1,6 @@
 # Локальные секреты и настройки пользователя — никогда не коммитить.
 AGENTS.md
+LICENSE
 config.json
 config.json.bak
 config.*.tmp
